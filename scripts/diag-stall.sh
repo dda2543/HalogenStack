@@ -231,12 +231,18 @@ sec_host() {
     skip "/proc/cmdline не читается"
   fi
 
-  # memlock — предпосылка HALOGEN_WEIGHTS_LOCK
+  # memlock — предпосылка HALOGEN_WEIGHTS_LOCK. У нас лок НЕ включён (решение
+  # человека: не нужен), поэтому низкий лимит — это справка на будущее, а не
+  # поломка: FAIL он должен гореть только если веса залочены при низком лимите
+  # (тогда лок не сработал бы молча). В таком виде FAIL был вечным шумом.
   local ml; ml=$(ulimit -H -l 2>/dev/null)
+  local mlk_now; mlk_now=$(awk '/^Mlocked:/{print $2}' /proc/meminfo 2>/dev/null)
   if [ "$ml" = "unlimited" ]; then
     pass "memlock hard = unlimited — HALOGEN_WEIGHTS_LOCK поднимется"
+  elif [ "${mlk_now:-0}" -gt 1048576 ]; then
+    fail "memlock hard = $ml, при этом Mlocked nonzero — лок заявлен, но поднять его некуда: WEIGHTS_LOCK молча не залочил ничего (host-setup.md:129-145). Правка: строки memlock в /etc/security/limits.conf + ПЕРЕЛОГИН"
   else
-    fail "memlock hard = $ml: rootless-поду не поднимет лимит выше этого, WEIGHTS_LOCK молча не залочит ничего (host-setup.md:129-145). Правка: строки memlock в /etc/security/limits.conf + ПЕРЕЛОГИН"
+    warn "memlock hard = $ml: rootless-поду не поднимет лимит выше этого, так что HALOGEN_WEIGHTS_LOCK=1 молча не залочил бы ничего (host-setup.md:129-145). Сейчас лок не включён (Mlocked ≈ 0) — на работу не влияет; правка нужна только если решаем его включать: строки memlock в /etc/security/limits.conf + ПЕРЕЛОГИН"
   fi
   info "memlock soft = $(ulimit -S -l 2>/dev/null)"
 
@@ -329,9 +335,14 @@ sec_gpu() {
     [ -d "$d" ] || continue
     [ -f "$d/mem_info_gtt_used" ] || continue
     found=1
-    local gu gs vu vt vram_total=""
+    local gu gs="" vu vt vram_total=""
     gu=$(cat "$d/mem_info_gtt_used" 2>/dev/null)
-    gs=$(cat "$d/mem_info_gtt_size" 2>/dev/null)
+    # имя файла с объёмом GTT зависит от ядра: mem_info_gtt_size было в старых,
+    # на 7.0.0-43 его нет — прогон 2026-11-13 из-за этого дал «GTT used = 23 GiB
+    # из 0 GiB». Читаем оба имени.
+    for vt in mem_info_gtt_total mem_info_gtt_size; do
+      [ -f "$d/$vt" ] && { gs=$(cat "$d/$vt"); break; }
+    done
     vu=$(cat "$d/mem_info_vram_used" 2>/dev/null)
     # имя файла с объёмом VRAM различается между ядрами
     for vt in mem_info_vram_total mem_info_vram_size mem_info_vram_visible; do
@@ -370,11 +381,18 @@ sec_gpu() {
   else pass "интерфейс $NIC сейчас up и с carrier"
   fi
   # Беспроводной uplink — отдельный, очень громкий случай: Wi-Fi-разрыв
-  # выглядит ровно как «машина зависла» (ARP не отвечает, SSH рвётся, ядро при
-  # этом живое и ничего про линк не пишет — mac80211 этого не логирует).
+  # выглядит ровно как «машина зависла» (ARP не отвечает, SSH рвётся), ядро и
+  # инференс при этом живы. Про линк адаптер пишет — но НЕ строками «link is
+  # down», а «Connection to AP … lost»/«deauthenticated» в ядре и CTRL-EVENT-*
+  # у wpa_supplicant; именно это и считает wifi_history ниже.
   if [ -e "/sys/class/net/$NIC/wireless" ] || [ -e "/sys/class/net/$NIC/phy80211" ]; then
-    warn "интерфейс $NIC — Wi-Fi. Весь путь к серверу (агенты, прокси, SSH) идёт по воздуху: разрыв ассоциации выглядит ровно как «машина зависла», а ядро живёт и в журнал про линк ничего не пишет"
-    info "качество линка: $(awk -v n="$NIC" '$1==n {printf "quality=%s level=%s dBm noise=%s", $3, $4, $5}' /proc/net/wireless 2>/dev/null)"
+    warn "интерфейс $NIC — Wi-Fi. Весь путь к серверу (агенты, прокси, SSH) идёт по воздуху: разрыв ассоциации выглядит ровно как «машина зависла», а ядро живёт"
+    local wl; wl=$(awk -v n="$NIC" '$1==n {printf "quality=%s level=%s dBm noise=%s", $3, $4, $5}' /proc/net/wireless 2>/dev/null)
+    if [ -n "$wl" ]; then
+      info "качество линка: $wl"
+    else
+      info "качество линка недоступно: $NIC нет в /proc/net/wireless, iw не установлен — единственный доступный сигнал разрывов = журнал (ниже)"
+    fi
     command -v iw >/dev/null 2>&1 && info "iw: $(iw dev "$NIC" link 2>/dev/null | tr '\n' ' ')"
     local down="" j
     for j in /sys/class/net/*; do
@@ -383,9 +401,104 @@ sec_gpu() {
       [ -z "$(cat "$j/carrier" 2>/dev/null)" ] && [ "$(cat "$j/operstate" 2>/dev/null)" = "down" ] && down="$down ${j##*/}"
     done
     [ -n "$down" ] && warn "проводные интерфейсы без линка:$down — если есть кабель и порт, проводной uplink снимает вопрос целиком"
-    info "история Wi-Fi (роуминг/деauth): journalctl -b | grep -iE 'wlp|deauth|roam|associated|NetworkManager'"
   fi
-  info "история линка (кто падал): journalctl -k | grep -iE 'link is (down|up)|nic|reset adapter'"
+  # История линка по журналу — за текущую и прошлую загрузку.
+  if [ "$HAVE_JOURNALCTL" = 1 ]; then
+    local b lbl
+    for b in "" "-b -1"; do
+      lbl="текущая загрузка"
+      [ -n "$b" ] && lbl="прошлая загрузка"
+      wifi_history "$lbl" "$b"
+    done
+  else
+    skip "journalctl нет — историю линка не почитать"
+  fi
+}
+
+# Сколько раз рвалась ассоциация (накопительно за загрузку) — одной цифрой, для
+# дельты режима --watch. Считаем ПО ОДНОМУ признаку, иначе каждое падение
+# считается дважды: networkd пишет `Lost carrier`, wpa_supplicant на то же
+# событие пишет `CTRL-EVENT-DISCONNECTED`. Берём Lost carrier (есть и у
+# проводных, и у wireless), а если networkd их не печатал — CTRL-EVENT.
+wifi_count() { # $1=аргументы journalctl
+  local j
+  j=$(journalctl -o short-iso $1 --no-pager 2>/dev/null | grep -i 'Lost carrier')
+  [ -n "$NIC" ] && j=$(printf '%s\n' "$j" | grep -F -- "$NIC")
+  local n; n=$(printf '%s\n' "$j" | grep -c . || true)
+  if [ "${n:-0}" = 0 ]; then
+    j=$(journalctl -o short-iso $1 --no-pager 2>/dev/null | grep -i 'CTRL-EVENT-DISCONNECTED')
+    [ -n "$NIC" ] && j=$(printf '%s\n' "$j" | grep -F -- "$NIC")
+    n=$(printf '%s\n' "$j" | grep -c . || true)
+  fi
+  printf '%s' "${n:-0}"
+}
+
+# --- история линка / Wi-Fi-ассоциаций ----------------------------------------
+# Единственный механизм, который у нас уже ПОДТВЕРЖДЁН журналом: 2026-11-13 в
+# 03:58–04:27 wlp194s0 порвал ассоциацию с AP ~40 раз за полчаса (коды 4, 2, 9,
+# 34), AP попутно отклонял ассоциацию временно (status=30), а wpa_supplicant
+# сам запрещал сеть после неудач. Каждый такой разрыв снаружи = «сервер виснет».
+#
+# Считать надо по ЖУРНАЛУ ЦЕЛИКОМ, а не по `journalctl -k`: решающие строки
+# пишут wpa_supplicant и systemd-networkd, это userspace. В журнале ядра у
+# Wi-Fi привычных «link is down» не бывает вовсе — поэтому первая версия секции
+# («событий линка NIC в журнале нет») была неправдой, а не диагностикой.
+wifi_history() { # $1=метка загрузки $2=аргументы journalctl
+  local label=$1 bargs=$2
+  if [ -n "$(journalctl -o short-iso $bargs -n 1 --no-pager 2>/dev/null)" ]; then :; else
+    skip "$label: журнал не читается (нужна группа adm либо sudo journalctl)"
+    return 0
+  fi
+  local pat='CTRL-EVENT-DISCONNECTED|CTRL-EVENT-CONNECTED|CTRL-EVENT-SSID-TEMP-DISABLED|Lost carrier|Gained carrier|Connection to AP|deauth|rejected association|timed out|Failed to configure IGTK|roam'
+  local f; f=$(mktemp "${TMPDIR:-/tmp}/diag-wifi.XXXXXX")
+  if [ -n "$NIC" ]; then
+    journalctl -o short-iso $bargs --no-pager 2>/dev/null | grep -iE "$pat" | grep -F -- "$NIC" > "$f" || true
+  else
+    journalctl -o short-iso $bargs --no-pager 2>/dev/null | grep -iE "$pat" > "$f" || true
+  fi
+
+  local disc lost ncar tdis rej igtk hist
+  disc=$(grep -c 'CTRL-EVENT-DISCONNECTED' "$f" || true)
+  lost=$(grep -c 'Connection to AP' "$f" || true)
+  ncar=$(grep -c 'Lost carrier' "$f" || true)
+  tdis=$(grep -c 'SSID-TEMP-DISABLED' "$f" || true)
+  rej=$(grep -cE 'rejected association|timed out' "$f" || true)
+  igtk=$(grep -c 'Failed to configure IGTK' "$f" || true)
+  hist=$(grep -oE 'reason=[0-9]+' "$f" | sort | uniq -c | sort -rn | tr -s ' \n' ' ')
+
+  # Длительность простоя: от разрыва до следующего восстановления. Разбор —
+  # циклом на bash с `date -d`: mawk не умеет mktime, а метки времени в журнале
+  # ещё и локализованы (короткое «ноя»), поэтому `-o short-iso` + date.
+  local worst=0 worst_at="" open=0 n_out=0 t_open=0 ep host rest s d
+  while read -r ep host rest; do
+    [ -n "$ep" ] || continue
+    s=$(date -d "$ep" +%s 2>/dev/null) || continue
+    case $rest in
+      *CTRL-EVENT-DISCONNECTED*|*'Lost carrier'*)
+        [ "$open" = 0 ] && { open=1; t_open=$s; } ;;
+      *CTRL-EVENT-CONNECTED*|*'Gained carrier'*)
+        if [ "$open" = 1 ]; then
+          open=0; d=$((s - t_open)); n_out=$((n_out + 1))
+          if [ "$d" -gt "$worst" ]; then worst=$d; worst_at=$ep; fi
+        fi ;;
+    esac
+  done < "$f"
+
+  if [ "${disc:-0}" = 0 ] && [ "${lost:-0}" = 0 ]; then
+    pass "$label: разрывов ассоциации/линка в журнале нет"
+    rm -f "$f"
+    return 0
+  fi
+  fail "$label: разрывов $disc (потерь carrier $ncar, потерь связи с AP $lost), восстановлений $n_out, худший простой ${worst} с${worst_at:+ (до $worst_at)} — это и есть «зависание»"
+  [ -n "$hist" ] && note "коды деассоциации: $hist"
+  note "коды: 2=PREV_AUTH_NOT_VALID (AP: прежняя авторизация недействительна), 4=DISASSOC_DUE_TO_INACTIVITY, 9=STA_REQ_ASSOC_WITHOUT_AUTH (assoc без auth — рассинхрон драйвера и AP), 34=DISASSOC_LOW_ACK (AP перестал получать ACK — бюджет радиоссылки)"
+  note "locally_generated=1 у reason=4 значит, что разрыв начала НАША станция (пропущены beacon / неактивность), а не AP"
+  [ "${tdis:-0}" = 0 ] || warn "wpa_supplicant $tdis раз сам временно запрещал сеть после неудачных попыток (auth_failures)"
+  [ "${rej:-0}" = 0 ] || warn "AP $rej раз отклонил ассоциацию (status=30 «rejected temporarily») либо auth истёк по таймауту — AP не тянет либо канал шумит"
+  [ "${igtk:-0}" = 0 ] || warn "драйвер $igtk раз не смог настроить IGTK (802.11w) — сбой пути драйвер↔ядро, ассоциация рвётся сразу после обмена ключами"
+  info "последние события линка:"
+  tail -n 6 "$f" | sed 's/^/       /'
+  note "полное: journalctl -o short-iso $bargs --no-pager | grep -iE 'CTRL-EVENT|Lost carrier|Connection to AP' ; файл: $f"
 }
 
 container_state() { $PODMAN inspect -f '{{.State.Status}}' "$1" 2>/dev/null; }
@@ -421,13 +534,16 @@ sec_journal() {
   else
     info "suspend/resume в журнале не замечен (значит падения — не сон)"
   fi
+  # Только журнал ЯДРА: у Wi-Fi здесь событий линка не бывает по устройству
+  # драйвера (networkd/wpa_supplicant живут в userspace), так что вывод
+  # «не замечено» ничего не значит — подсчёт разрывов делает wifi_history в §3b.
   local lnk
   lnk=$(journalctl -k --no-pager 2>/dev/null | grep -iE 'link is down|link is up|nic .*reset|reset adapter' | tail -n 8)
   if [ -n "$lnk" ]; then
-    warn "были события линка NIC — сетевой путь падал сам по себе:"
+    warn "в журнале ядра есть события линка NIC — проводной путь падал сам по себе:"
     printf '%s\n' "$lnk" | sed 's/^/       /'
   else
-    info "событий линка NIC в журнале нет"
+    info "в журнале ядра событий линка NIC не замечено (для Wi-Fi это ожидаемо: разрывы пишет networkd/wpa_supplicant, см. §3b)"
   fi
   local pstore
   pstore=$(ls -A /sys/fs/pstore 2>/dev/null | head -n 5)
@@ -483,12 +599,19 @@ sec_log() {
   if [ -n "$lt" ]; then info "таблица читалась с диска (строки >=2 s):"; printf '%s\n' "$lt" | sed 's/^/       /'
   else info "строк \`lookup table: ... took N s\` нет — таблица была в page cache"; fi
 
-  # 5.5 — watchdog и «молчание не считается клином»
-  local wd; wd=$(printf '%s\n' "$log" | grep -iE 'not counted as a wedge|watchdog|deferr' | tail -n 8)
-  if [ -n "$wd" ]; then warn "watchdog что-то писал:"; printf '%s\n' "$wd" | sed 's/^/       /'
-  else info "watchdog молчал (ни kills, ни отсрочек)"; fi
+  # 5.5 — watchdog и «молчание не считается клином». Строку `engine watchdog on,
+  # 180s of silence takes the container down` печатает сам старт — это настройка,
+  # а не событие; в прошлый раз из-за неё блок выглядел как «watchdog что-то
+  # писал», хотя событий не было ни одного.
+  local wd; wd=$(printf '%s\n' "$log" | grep -iE 'not counted as a wedge|watchdog|deferr' \
+    | grep -viE 'engine watchdog on' | tail -n 8)
+  if [ -n "$wd" ]; then warn "watchdog срабатывал (или откладывал):"; printf '%s\n' "$wd" | sed 's/^/       /'
+  else info "watchdog молчал (ни kills, ни отсрочек; баннер настройки опущен)"; fi
 
-  # 5.6 — старт и кэш
+  # 5.6 — строки старта и кэша. Без подписи они визуально сливались с WARN'ом
+  # про watchdog выше (прогон 2026-11-13: шесть строк про prompt-кэш выглядели
+  # как «watchdog что-то писал»).
+  info "строки старта и кэша:"
   printf '%s\n' "$log" | grep -iE 'prompt cache on DISK|prompt cache ON|oom_score_adj|version .* engine version|listening on' | head -n 6 | sed 's/^/       /'
   local cg ws
   cg=$(printf '%s\n' "$log" | grep -cE 'cannot grow' || true)
@@ -539,16 +662,25 @@ sec_api() {
 # от «не отвечает ничего». Коды пишутся как есть: 000 = таймаут или отказ коннекта.
 probe_once() { # $1=epoch
   local ep=$1 r body code t
-  # inner — healthz ИЗНУТРИ контейнера, минуя сетевой стек хоста вовсе. Это
+  # inner — health ИЗНУТРИ контейнера, минуя сетевой стек хоста вовсе. Это
   # решающая проба: inner живой при мёртвых healthz/gen = halogen в порядке,
   # лёг сетевой путь (NIC/драйвер/ARP), а не инференс.
+  #
+  # Маршрут — /health, а НЕ /healthz: `/healthz` придуман нашим Caddy (он делает
+  # rewrite /healthz → /health), сам halogen такого пути не знает. Первая версия
+  # брала /healthz, получала 404, urllib кидал HTTPError — и все 23 пробы
+  # выглядели как «изнутри тоже мертво» (прогон 2026-11-13: inner 000 ×23 при
+  # живом halogen и живом же /health). Поэтому код пишется настоящий: 404 должен
+  # отличаться от 000, иначе проба врёт ровно в том месте, где решает вопрос.
   if [ "$HAVE_PODMAN" = 1 ]; then
     r=$($PODMAN exec "$CONTAINER" python3 -c \
-      'import urllib.request as u,time
+      'import urllib.request as u,urllib.error as ue,time
 t=time.time()
 try:
-    print(u.urlopen("http://127.0.0.1:8731/healthz",timeout=20).status, round(time.time()-t,2))
-except Exception as e:
+    print(u.urlopen("http://127.0.0.1:8731/health",timeout=20).status, round(time.time()-t,2))
+except urllib.error.HTTPError as e:
+    print(e.code, round(time.time()-t,2))
+except Exception:
     print("000", round(time.time()-t,2))' 2>/dev/null)
     printf '%s\tinner\t%s\n' "$ep" "${r:-000 0}" >> "$PROBE_FILE"
   fi
@@ -740,6 +872,14 @@ print_summaries() { # $1=tsv
 # работы агентов, а не по заказу. Запуск: bash scripts/diag-stall.sh --watch 3600
 sec_watch() {
   section "7. Наблюдение ${WATCH} с без нагрузочного запроса"
+  # Разрывы Wi-Fi за окно наблюдения — главной цифрой. Пассивная секция считает
+  # их НА НАЧАЛО загрузки; без дельты многочасовой ночной прогон показал бы ноль
+  # даже если обрывы были ровно в три часа ночи.
+  local w0=0 w1=0
+  if [ "$HAVE_JOURNALCTL" = 1 ]; then
+    w0=$(wifi_count "")
+    info "разрывов ассоциации на начало наблюдения: $w0"
+  fi
   local tsv raw
   tsv=$(mktemp "${TMPDIR:-/tmp}/diag-samples.XXXXXX.tsv")
   raw="(нет — режим наблюдения)"
@@ -753,6 +893,15 @@ sec_watch() {
   while kill -0 "$smp" 2>/dev/null; do sleep 2; done
   wait "$smp" 2>/dev/null
   trap - INT
+  if [ "$HAVE_JOURNALCTL" = 1 ]; then
+    w1=$(wifi_count "")
+    if [ "${w1:-0}" -gt "${w0:-0}" ]; then
+      fail "за время наблюдения Wi-Fi порвал ассоциацию $(( w1 - w0 )) раз ($w0 → $w1 накопительно за загрузку) — простой объяснён сетью, а не halogen"
+      wifi_history "итог по загрузке после наблюдения" ""
+    else
+      info "разрывов ассоциации за окно наблюдения: 0 (накопительно за загрузку $w1)"
+    fi
+  fi
   print_summaries "$tsv"
 }
 sec_load() {

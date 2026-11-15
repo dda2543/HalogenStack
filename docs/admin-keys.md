@@ -54,9 +54,11 @@ make up                        # пересоздать web-ui с новым з�
 Значение в `.env` и в `keys.acl` — одно и то же; при `key-rotate NAME=webui`
 или `key-rm NAME=webui` обновите и `.env`, и пересоздайте web-ui (`make up`).
 
-## Выдача ключа агенту (ноутбук в LAN)
+## Выдача ключа агенту (ноутбук через WireGuard)
 
-Точка входа: `http://LAN_IP:8731/v1` (HTTP — решение MVP; TLS — roadmap).
+Точка входа: `http://LAN_IP:8731/v1`, где `LAN_IP` — **туннельный** адрес сервера
+в WireGuard (`10.80.0.1`), а не адрес LAN-интерфейса: в LAN слушателя нет. Канон
+пути — `CLAUDE.md` §1.2 и `docs/architecture.md` §3.1.
 
 - **Anthropic-совместимый вход (Claude Code):**
   `ANTHROPIC_BASE_URL=http://LAN_IP:8731` + `ANTHROPIC_API_KEY=<ключ>`
@@ -65,7 +67,7 @@ make up                        # пересоздать web-ui с новым з�
   `OPENAI_BASE_URL=http://LAN_IP:8731/v1` + `OPENAI_API_KEY=<ключ>`
   (`Authorization: Bearer`).
 
-Проверка с ноутбука:
+Проверка с ноутбука (из туннеля):
 
 ```bash
 curl -s http://LAN_IP:8731/v1/models -H "Authorization: Bearer <ключ>"   # 200 + список моделей
@@ -74,8 +76,10 @@ curl -s -o /dev/null -w '%{http_code}\n' http://LAN_IP:8731/v1/models     # 401 
 
 ## Безопасность (принятые ограничения MVP)
 
-- Ключи ходят по LAN открытым HTTP — сниффер в LAN их увидит.
-  Roadmap: self-signed TLS на 8731 (CLAUDE.md §9).
+- Ключи ходят открытым HTTP **внутри туннеля WireGuard**: сниффер по ту сторону
+  туннеля их увидит, но в LAN прямого доступа к `8731` нет по построению.
+  Self-signed TLS отменён переходом на WG (решение 2026-10-26, `CLAUDE.md` §1.2) —
+  в roadmap §9 его нет.
 - 4 ключа: 3 агентских + 1 сервисный (`webui`). Имена — только для людей,
   в логах squid/auth-provider ключ не светится (auth-provider печатает только
   количество).

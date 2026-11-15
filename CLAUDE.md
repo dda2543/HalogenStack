@@ -679,7 +679,7 @@ node-exporter, blackbox-exporter, prometheus, grafana.
 | Что | Где |
 |---|---|
 | журнал открытых смен | `/notes/journal/<дата>-s<NN>.md` |
-| журнал закрытых смен (1–11 перенесены 2026-11-15) | `/notes/journal/archive/` |
+| журнал закрытых смен (1–12 перенесены 2026-11-15) | `/notes/journal/archive/` |
 | **точка входа следующей сессии** — единственная | `/notes/entrypoint.md` |
 | прежние точки входа (три противоречивых блока, сняты 2026-11-15) | `/notes/archive/entrypoints/` |
 | вопросы к человеку, полные тексты | `/notes/questions.md` |

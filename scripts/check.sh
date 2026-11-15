@@ -176,6 +176,30 @@ webui_py_probe() { $PODMAN exec halogen-web-ui python -c 'print(1)' 2>/dev/null 
 
 model_id() { api_body "$BASE/v1/models" | grep -o '"id":"[^"]*"' | head -n 1 | cut -d'"' -f4; }
 
+have_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+# Интерфейс, на котором живёт адрес (пусто = адреса на хосте нет). Специально не
+# через `ip route get`: на собственный адрес он отвечает `dev lo` — ловушка из
+# CLAUDE.md §5, — поэтому сравниваем префиксы напрямую.
+iface_of_addr() { # $1=адрес
+  ip -o -4 addr show 2>/dev/null \
+    | awk -v a="$1" '{split($4, s, "/"); if (s[1]==a) {print $2; exit}}'
+}
+
+# Возраст контейнера в минутах по .State.StartedAt (пусто = определить нельзя).
+# Нужен потому, что счётчики «за жизнь контейнера» обнуляются при любом его
+# пересоздании.
+container_age_min() { # $1=имя контейнера
+  local started base t0 t1
+  started=$($PODMAN inspect -f '{{.State.StartedAt}}' "$1" 2>/dev/null)
+  case "$started" in ""|"{}"|null) return 1 ;; esac
+  base=${started%%.*}; base=${base%Z}
+  t0=$(date -u -d "${base}Z" +%s 2>/dev/null) || return 1
+  [ -n "$t0" ] || return 1
+  t1=$(date -u +%s)
+  printf '%s' "$(( (t1 - t0) / 60 ))"
+}
+
 # --- секции ------------------------------------------------------------------
 sec_A() {
   section "A. Запуск"
@@ -188,6 +212,23 @@ sec_A() {
     fail "LAN_IP=$lan — публикация 8731 на всех адресах или только на loopback; нужен адрес LAN-интерфейса"
   else
     pass "LAN_IP=$lan (окружение/$ENV_FILE)"
+  fi
+  # Значение из .env обязано быть реально назначено на хосте. Если адрес разошёлся
+  # со значением (смена uplink, DHCP выдал другой, переезд между подсетями),
+  # rootlessport не может забиндить 8731 — и все HTTP-проверки ниже дают FAIL
+  # без единой подсказки про настоящую причину. Проверено 2026-11-15: полдня
+  # разбора «стек не поднимается» при живом хосте и адресе, которого на нём нет.
+  if [ -n "$lan" ] && [ "$lan" != "0.0.0.0" ] && [ "$lan" != "127.0.0.1" ]; then
+    if ! have_cmd ip; then
+      skip "нет 'ip' — нечем проверить, что LAN_IP реально назначен на интерфейсе"
+    else
+      local lanif; lanif=$(iface_of_addr "$lan")
+      if [ -n "$lanif" ]; then
+        pass "LAN_IP=$lan назначен на интерфейсе $lanif"
+      else
+        fail "LAN_IP=$lan не назначен ни на одном интерфейсе хоста — правь $ENV_FILE или верни адрес ('ip -o addr show')"
+      fi
+    fi
   fi
   info "базовый адрес проверок: $BASE"
 
@@ -375,8 +416,22 @@ sec_A1() {
   cut=$(printf '%s' "$alllog" | grep -c 'was shortened by the room its region had left')
   poolmax=$(printf '%s' "$alllog" | grep -o 'pool [0-9]*/[0-9]* [0-9]*%' \
             | awk '{gsub("%","",$3); if ($3>m) m=$3} END {print m+0}')
-  info "за жизнь контейнера: prompt-кэш вытеснил записей ${forgot:-0}, пик пула ${poolmax:-0}%"
+  # Возраст контейнера обязателен в подписи: все счётчики выше считаются «за жизнь
+  # контейнера» и обнуляются при любом его пересоздании (`make down`/`up`, правка
+  # `.env`, апгрейд образа). Без возраста «ноль обрезов» после пересоздания
+  # читается как «проблемы нет», а это ровно та цифра, по которой решается вопрос
+  # о размере KV-пула (CLAUDE.md §7.2). Проверено 2026-11-15: после `make down` +
+  # `make up` прогон показал `cannot grow 0, was shortened 0` на контейнере
+  # возрастом в минуты.
+  local age agelabel=""
+  age=$(container_age_min halogen-flash-server)
+  [ -n "$age" ] && agelabel=" (контейнеру ${age} мин)"
+  info "за жизнь контейнера${agelabel}: prompt-кэш вытеснил записей ${forgot:-0}, пик пула ${poolmax:-0}%"
   info "  ходов 'cannot grow' ${clamped:-0}, реально урезано ('was shortened', признак с 0.20.1) ${cut:-0}"
+  if [ -n "$age" ] && [ "$age" -lt 30 ]; then
+    info "  ВНИМАНИЕ: контейнер пересоздан ${age} мин назад, счётчики обнулены вместе с ним —"
+    info "  ноль у 'was shortened' сейчас означает «мало данных», а не «обрезов нет»"
+  fi
   if [ "${cut:-0}" != "0" ]; then
     info "  'was shortened' = ход получил меньше max_tokens/thinking-бюджета — это и есть цифра для вопроса о размере пула (§7)"
   elif [ "${clamped:-0}" != "0" ]; then

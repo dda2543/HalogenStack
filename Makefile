@@ -68,13 +68,21 @@ cache-info: ## состояние дискового prompt-кэша (устро
 # меняет (reference docs/FLAGS.md, строка HALOGEN_CK_OVERLAY). Если файла нет,
 # entrypoint молча оставляет родную голову чекпойнта и печатает `draft head: the
 # checkpoint's own` — то есть апгрейд без файла выглядит как потеря скорости.
-# Имя и размер — те же, что в образе: reference deploy/entrypoint.sh
-# (DRAFTER_NAME, DRAFTER_BYTES). Для пина 0.20.6 имя другое: …-drafter-r2.hgn.
-# Рядом с файлом движок терпит и прежнюю голову; своя голова чекпойнта
-# возвращается явным HALOGEN_CK_OVERLAY=none.
+# Имя файла — из образа: reference deploy/entrypoint.sh (DRAFTER_NAME). Для пина
+# 0.20.6 имя другое: …-drafter-r2.hgn. Рядом с файлом движок терпит и прежнюю
+# голову; своя голова чекпойнта возвращается явным HALOGEN_CK_OVERLAY=none.
+#
+# Про размер — на нём я обжёгся (2026-12-02, первый прогон на сервере). В образе
+# DRAFTER_BYTES=1488500000 — это ОКРУГЛЁННАЯ ВВЕРХ оценка, которой entrypoint
+# проверяет свободное место, а не точный размер файла. Фактический размер раздачи
+# — 1 488 276 864 байта (проверено загрузкой на сервере: докачка запросила с конца
+# и CDN отдал 0 байт). Сличать локальный файл с числом из образа нельзя:
+# отвергается хороший файл. Поэтому цель спрашивает размер у самой раздачи (HEAD,
+# последний Content-Length после редиректов), а DRAFTER_BYTES — только запасное
+# значение, когда HEAD недоступен.
 HF_REPO       ?= peonist-ai/halogen-qwen3.8-flash-next
 DRAFTER_FILE  ?= qwen38-flash-next-drafter-r2-ht4.hgn
-DRAFTER_BYTES ?= 1488500000
+DRAFTER_BYTES ?= 1488276864
 
 # Каталог моделей: окружение, иначе .env — по образцу GUARD_CACHE_DIR (пустое
 # значение из окружения перебивает .env). Проверка на запись — только там, где
@@ -87,38 +95,52 @@ model-drafter: ## make model-drafter — скачать draft head ($(DRAFTER_FI
 	@$(MODELS_DIR_SH); \
 	test -w "$$d" || { echo "каталог моделей $$d недоступен на запись — файлы кладёт пользователь, от которого поднят стек (на сервере halogen)"; exit 1; }; \
 	command -v curl >/dev/null 2>&1 || { echo "нужен curl"; exit 1; }; \
+	url="https://huggingface.co/$(HF_REPO)/resolve/main/$(DRAFTER_FILE)"; \
 	t="$$d/$(DRAFTER_FILE)"; p="$$t.part"; \
-	if [ -f "$$t" ] && [ "$$(stat -c %s "$$t")" = "$(DRAFTER_BYTES)" ] && [ -z "$(FORCE)" ]; then \
-	  echo "$(DRAFTER_FILE) уже на месте: $$t ($(DRAFTER_BYTES) байт)"; \
+	hdr=$$(curl -sIL --proto '=https' --retry 3 --retry-delay 2 --connect-timeout 20 "$$url" 2>/dev/null); \
+	want=$$(printf '%s\n' "$$hdr" | awk 'tolower($$0) ~ /^content-length/ {n=$$0; sub(/^[^0-9]+/,"",n); gsub(/[^0-9]/,"",n); if (n+0>0) v=n+0} END {print v+0}'); \
+	oid=$$(printf '%s\n' "$$hdr" | awk 'tolower($$0) ~ /^x-repo-lfs-oid/ {v=$$NF} END {print v}'); \
+	if [ "$${want:-0}" -gt 0 ]; then \
+	  echo "размер раздачи: $$want байт"; \
+	  if [ "$$want" != "$(DRAFTER_BYTES)" ]; then echo "  в Makefile DRAFTER_BYTES=$(DRAFTER_BYTES) — устарел, поправьте"; fi; \
+	else want=$(DRAFTER_BYTES); echo "HEAD раздачи не ответил — беру размер из Makefile: $$want"; fi; \
+	if [ -f "$$t" ] && [ "$$(stat -c %s "$$t")" = "$$want" ] && [ -z "$(FORCE)" ]; then \
+	  echo "$(DRAFTER_FILE) уже на месте: $$t ($$want байт)"; \
 	  echo "перескачать: make model-drafter FORCE=1"; exit 0; \
 	fi; \
-	need=2097152; free=$$(df -Pk "$$d" | awk 'NR==2 {print $$4}'); \
+	need=3145728; free=$$(df -Pk "$$d" | awk 'NR==2 {print $$4}'); \
 	if [ "$$free" -lt "$$need" ]; then \
-	  echo "на разделе $$d свободно $$free KiB — нужно не меньше 2 GiB (файл $(DRAFTER_BYTES) байт); качать на / против правил 2026-10-28"; exit 1; \
+	  echo "на разделе $$d свободно $$free KiB — нужно не меньше 3 GiB (файл и докачка в .part); качать на / против правил 2026-10-28"; exit 1; \
 	fi; \
 	if [ -f "$$p" ]; then \
 	  s=$$(stat -c %s "$$p"); \
-	  if [ "$$s" = "$(DRAFTER_BYTES)" ]; then echo "готовая докачка $$p ($$s байт) — проверяю и укладываю"; \
+	  if [ "$$s" -gt "$$want" ]; then echo "докачка $$p больше файла раздачи ($$s > $$want) — перескачиваю с нуля"; rm -f "$$p"; \
+	  elif [ "$$s" = "$$want" ]; then echo "готовая докачка $$p ($$s байт) — проверяю и укладываю"; \
 	  else echo "неполная докачка $$p ($$s байт) — продолжаю с этого места"; fi; \
-	else echo "качаю https://huggingface.co/$(HF_REPO)/resolve/main/$(DRAFTER_FILE)"; \
-	fi; \
-	if [ ! -f "$$p" ] || [ "$$(stat -c %s "$$p")" != "$(DRAFTER_BYTES)" ]; then \
-	  curl -fL --proto '=https' --retry 3 --retry-delay 2 --connect-timeout 20 -C - -o "$$p" \
-	    "https://huggingface.co/$(HF_REPO)/resolve/main/$(DRAFTER_FILE)" \
+	else echo "качаю $$url"; fi; \
+	if [ ! -f "$$p" ] || [ "$$(stat -c %s "$$p")" != "$$want" ]; then \
+	  curl -fL --proto '=https' --retry 3 --retry-delay 2 --connect-timeout 20 -C - -o "$$p" "$$url" \
 	    || { echo "качалка не завершилась; $$p оставлен — перезапустите make model-drafter, докачка продолжится"; exit 1; }; \
 	fi; \
 	s=$$(stat -c %s "$$p"); \
-	if [ "$$s" != "$(DRAFTER_BYTES)" ]; then \
-	  echo "размер $$s != $(DRAFTER_BYTES) — файл НЕ уложен, $$p оставлен для докачки"; exit 1; \
+	if [ "$$s" != "$$want" ]; then \
+	  echo "размер $$s != $$want — файл НЕ уложен, $$p оставлен для докачки"; exit 1; \
 	fi; \
 	m=$$(head -c 4 "$$p"); \
 	if [ "$$m" != "HGN1" ]; then \
 	  echo "первые байты не HGN1 (получено '$$m') — это не файл движка, скорее всего страница ошибки; файл НЕ уложен"; \
 	  rm -f "$$p"; exit 1; \
 	fi; \
+	case "$$oid" in \
+	  sha256:*) \
+	    want_sha=$${oid#sha256:}; got_sha=$$(sha256sum "$$p" | cut -d' ' -f1); \
+	    if [ "$$want_sha" != "$$got_sha" ]; then \
+	      echo "sha256 не совпал с раздачи: $$got_sha != $$want_sha — файл НЕ уложен"; rm -f "$$p"; exit 1; \
+	    fi; echo "sha256 сверен с раздачи: $$got_sha";; \
+	  *) echo "раздача sha256 не сообщила — проверены только размер и HGN1";; \
+	esac; \
 	mv "$$p" "$$t"; \
 	echo "Уложен: $$t ($$s байт)"; \
-	sha256sum "$$t"; \
 	echo "Применится со следующего старта halogen. Проверка: в логе старта строка"; \
 	echo "  halogen: draft head $(DRAFTER_FILE)"; \
 	echo "вместо «draft head: the checkpoint's own»."

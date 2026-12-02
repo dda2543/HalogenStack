@@ -99,11 +99,14 @@ DRAFTER_BYTES ?= 1488276864
 # CHANGELOG пина; источник расхождения «нет в раздаче» — тоже этот список.
 MODEL_FILES    ?= qwen38-flash-next-v2.hgn qwen38-flash-next-ngram.hgn qwen38-flash-next-vision.hgn $(DRAFTER_FILE) qwen38-flash-next-drafter-r2.hgn
 
-# Пороги стоимости, в GiB. sha256 чекпойнта (111 GiB) и таблицы (48 GiB) — это
-# минуты чтения диска на каждый вызов, поэтому по умолчанию хеш считается только
-# у маленьких служебных файлов; HASH=1 — считать у всех. model-update молча не
-# качает файлы больше UPDATE_MAX_GIB (на это есть явный ONLY=<файл>); 0 = без
-# ограничения. NO_NET=1 — раздачу не спрашивать вовсе.
+# Пороги стоимости, в GiB. Замер на сервере 2026-12-02: sha256sum таблицы 47.68
+# GiB — 1m33s, то есть ≈0.52 GiB/с; чекпойнт 62.11 GiB — ещё ≈2 минуты. Полная
+# хеш-сверка каталога поэтому ≈3.5 минуты чтения, и по умолчанию хеш считается
+# только у маленьких служебных файлов (vision 0.84 GiB, draft head 1.39 GiB —
+# оба за секунды). HASH=1 — признак устаревания именно по хешу: считать у всех,
+# включая гигантов (именно он нужен, если апстрим подменил файл, не изменив
+# размера). model-update молча не качает файлы больше UPDATE_MAX_GIB (на это есть
+# явный ONLY=<файл>); 0 = без ограничения. NO_NET=1 — раздачу не спрашивать.
 HASH_MAX_GIB   ?= 8
 UPDATE_MAX_GIB ?= 8
 
@@ -197,6 +200,7 @@ model-info: ## что лежит в каталоге моделей + сверк
 	    else v="SHA256 НЕ СОВПАЛ: $$got, раздача отдаёт $$want_sha"; stale=$$((stale+1)); fi; \
 	  elif [ -n "$$want_sha" ]; then v="размер совпал, sha256 не считали (больше $(HASH_MAX_GIB) GiB — HASH=1)"; \
 	  else v="размер совпал, раздача хеш не сообщила"; fi; \
+	  if [ -f "$$p.part" ]; then v="$$v; есть докачка $$(stat -c %s "$$p.part") байт"; fi; \
 	  printf '  %-40s %10s  %s\n' "$$f" "$$hum" "$$v"; \
 	done; \
 	echo; \
@@ -206,7 +210,7 @@ model-info: ## что лежит в каталоге моделей + сверк
 # прежняя голова могут отсутствовать намеренно (вопрос 7.1, пин), поэтому чужое
 # молча не приносим — только явным ONLY=<файл>. Признак устаревания для гигантов
 # — только размер (их sha256 не считаем, см. HASH_MAX_GIB).
-model-update: ## подменить устаревшие файлы модели (ONLY=<файл> — и отсутствующий; HASH=1, UPDATE_MAX_GIB)
+model-update: ## подменить устаревшие файлы (HASH=1 — признак по sha256 у всех; ONLY=<файл> — и отсутствующий, и крупный)
 	@$(MODELS_DIR_SH); \
 	test -w "$$d" || { echo "каталог моделей $$d недоступен на запись — файлы кладёт пользователь, от которого поднят стек (на сервере halogen)"; exit 1; }; \
 	command -v curl >/dev/null 2>&1 || { echo "нужен curl"; exit 1; }; \
@@ -218,17 +222,23 @@ model-update: ## подменить устаревшие файлы модели
 	  if [ "$$code" = 404 ]; then echo "  $$f: в раздаче такого файла нет (404) — пропускаю"; skip=$$((skip+1)); continue; fi; \
 	  if [ "$$want" = 0 ]; then echo "  $$f: раздача не ответила (код $$code) — пропускаю"; rc=1; skip=$$((skip+1)); continue; fi; \
 	  sz=0; if [ -f "$$p" ]; then sz=$$(stat -c %s "$$p"); fi; \
-	  why=; \
+	  hum=$$(printf '%s' "$$sz" | awk '{printf "%.1f GiB", $$1/1073741824}'); \
+	  why=; how="по размеру"; \
 	  if [ "$$sz" = 0 ] && [ -z "$(ONLY)" ]; then \
 	    echo "  $$f: локально нет (в раздаче $$want байт) — молча не качаю, только явно: make model-update ONLY=$$f"; \
 	    skip=$$((skip+1)); continue; \
 	  elif [ "$$sz" = 0 ]; then why="локально нет"; \
 	  elif [ "$$sz" != "$$want" ]; then why="размер $$sz != раздачи $$want"; \
 	  elif [ -n "$$want_sha" ] && { [ "$$sz" -le $$(($(HASH_MAX_GIB) * 1073741824)) ] || [ -n "$(HASH)" ]; }; then \
-	    got=$$(sha256sum "$$p" | cut -d' ' -f1); [ "$$got" = "$$want_sha" ] || why="sha256 не совпал"; \
-	  fi; \
+	    how="по sha256"; \
+	    if [ "$$sz" -gt $$(($(HASH_MAX_GIB) * 1073741824)) ]; then \
+	      echo "  $$f: HASH=1 — считаю sha256 у $$hum, это ≈$$((sz / 536870912)) с (≈0.5 GiB/с)"; \
+	    fi; \
+	    got=$$(sha256sum "$$p" | cut -d' ' -f1); \
+	    [ "$$got" = "$$want_sha" ] || why="sha256 не совпал: $$(printf '%.12s' "$$got")… != $$(printf '%.12s' "$$want_sha")…"; \
+	  else how="по размеру, sha256 не считали (больше $(HASH_MAX_GIB) GiB — HASH=1)"; fi; \
 	  if [ -n "$(FORCE)" ] && [ -z "$$why" ]; then why="FORCE=1"; fi; \
-	  if [ -z "$$why" ]; then echo "  $$f: актуален ($$sz байт)"; continue; fi; \
+	  if [ -z "$$why" ]; then echo "  $$f: актуален ($$sz байт, $$how)"; continue; fi; \
 	  cap=$$(($(UPDATE_MAX_GIB) * 1073741824)); \
 	  if [ $(UPDATE_MAX_GIB) -gt 0 ] && [ "$$want" -gt $$cap ] && [ -z "$(ONLY)" ]; then \
 	    echo "  $$f: устарел ($$why), но $$want байт — больше UPDATE_MAX_GIB=$(UPDATE_MAX_GIB); качать сознательно: make model-update ONLY=$$f"; \

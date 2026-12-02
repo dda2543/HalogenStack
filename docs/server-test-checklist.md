@@ -345,8 +345,9 @@ FAIL'ами, инверсия проверок RAM-only → дисковый к�
 - [ ] Строки `NOTE … contiguous-allocator pool the GPU cannot use` быть **не
       должно**. У хоста `CmaTotal: 0` при `CmaFree` 0.7…13.3 GiB, и до 0.21.0 эта
       фантомная память вычиталась из доступной: в логе 2026-12-02 — `NOTE 13.3
-      GiB` и `MemAvailable now 107.0 GiB` при реальных ≈120. Осталась строка —
-      фик не применился.
+      GiB` и `MemAvailable now 107.0 GiB` при реальных ≈120. На размер KV-пула она
+      не влияла (его считает движок по измеренному бюджету), но занижала все
+      предупреждения pre-flight. Осталась строка — фик не применился.
 - [ ] Дисковый кэш пересобирается с нуля. 0.20.5 не переиспользует кэш прежней
       версии («a prompt cache saved to disk by an earlier version is not reused
       after this upgrade»), а `HALOGEN_CACHE_PRUNE_OLD=1` удалит поддерево 0.20.4

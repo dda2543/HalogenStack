@@ -480,8 +480,11 @@ node-exporter, blackbox-exporter, prometheus, grafana.
   746544 kB`, а в логе старта 0.20.4 того же дня — «NOTE 13.3 GiB … contiguous-
   allocator pool the GPU cannot use», `MemAvailable now 107.0 GiB` при реальных
   ≈120). До 0.21.0 halogen вычитал `CmaFree` из доступной памяти (`reference
-  deploy/entrypoint.sh:186`), то есть pre-flight занижал запас на плавающие
-  0.7…13.3 GiB — это входило в арифметику §7.2. С 0.21.0 `CmaFree` ограничен
+  deploy/entrypoint.sh:186`), и предупреждения pre-flight были пессимистичными
+  ровно на эти плавающие 0.7…13.3 GiB: «MemAvailable now …», «WARNING … GiB of
+  host RAM is in use before this server starts», «бюджет близок к свободному
+  остатку». На сам размер KV-пула это не влияло — его считает движок по
+  измеренному бюджету устройства (40.1 GiB, §5). С 0.21.0 `CmaFree` ограничен
   `CmaTotal`, строка из лога ушла.
 
 

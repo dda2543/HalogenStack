@@ -114,7 +114,15 @@ UPDATE_MAX_GIB ?= 8
 # 0 = раздача не ответила или отвечала не 200) и want_sha (64 hex или пусто).
 # Форму заголовков см. выше: x-repo-lfs-oid → x-linked-etag, x-xet-hash не
 # читается. 404 отличается от сетевого отказа: файла в раздаче просто нет.
-MODEL_HEAD_SH = hdr=$$(curl -sIL --proto '=https' --retry 3 --retry-delay 2 --connect-timeout 20 "$$url" 2>/dev/null); code=$$(printf '%s\n' "$$hdr" | awk 'toupper($$0) ~ /^HTTP\// {c=$$2} END {print c+0}'); want=$$(printf '%s\n' "$$hdr" | awk 'tolower($$0) ~ /^content-length/ {n=$$0; sub(/^[^0-9]+/,"",n); gsub(/[^0-9]/,"",n); if (n+0>0) v=n+0} END {print v+0}'); want_sha=$$(printf '%s\n' "$$hdr" | awk 'tolower($$0) ~ /^x-repo-lfs-oid[ \t]*:/ { s=$$0; sub(/^[^:]*:[ \t]*/,"",s); if (s ~ /^sha256:/) { sub(/^sha256:/,"",s); oid=tolower(s) } } tolower($$0) ~ /^x-linked-etag[ \t]*:/ { s=$$0; sub(/^[^:]*:[ \t]*/,"",s); gsub(/[" \t]/,"",s); et=tolower(s) } END { print (oid!="" ? oid : et) }'); printf '%s' "$$want_sha" | grep -Eq '^[0-9a-f]{64}$$' || want_sha=; if [ "$$code" != 200 ]; then want=0; want_sha=; fi
+#
+# Про `sub(/\r$/, "")` в разборе хеша. Вывод живого `curl -sIL` — это сырые
+# заголовки HTTP/1.1, то есть каждая строка кончается CRLF. Размер от этого не
+# ломается (там gsub по «не цифры»), а хеш ломался: к etag дописывался невидимый
+# CR, и проверка формы `^[0-9a-f]{64}$` отбрасывала значение как мусор. Первый
+# живой прогон на сервере (2026-12-02) дал «раздача хеш не сообщила» ровно у всех
+# пяти файлов — при том что размер считался. Заглушка харнесса CR не печатала,
+# поэтому тесты этого не видели; теперь печатает (STUB_LF=1 — старый вид).
+MODEL_HEAD_SH = hdr=$$(curl -sIL --proto '=https' --retry 3 --retry-delay 2 --connect-timeout 20 "$$url" 2>/dev/null); code=$$(printf '%s\n' "$$hdr" | awk 'toupper($$0) ~ /^HTTP\// {c=$$2} END {print c+0}'); want=$$(printf '%s\n' "$$hdr" | awk 'tolower($$0) ~ /^content-length/ {n=$$0; sub(/^[^0-9]+/,"",n); gsub(/[^0-9]/,"",n); if (n+0>0) v=n+0} END {print v+0}'); want_sha=$$(printf '%s\n' "$$hdr" | awk '{ sub(/\r$$/, "") } tolower($$0) ~ /^x-repo-lfs-oid[ \t]*:/ { s=$$0; sub(/^[^:]*:[ \t]*/,"",s); if (s ~ /^sha256:/) { sub(/^sha256:/,"",s); oid=tolower(s) } } tolower($$0) ~ /^x-linked-etag[ \t]*:/ { s=$$0; sub(/^[^:]*:[ \t]*/,"",s); gsub(/[" \t]/,"",s); et=tolower(s) } END { print (oid!="" ? oid : et) }'); printf '%s' "$$want_sha" | grep -Eq '^[0-9a-f]{64}$$' || want_sha=; if [ "$$code" != 200 ]; then want=0; want_sha=; fi
 
 # Каталог моделей: окружение, иначе .env — по образцу GUARD_CACHE_DIR (пустое
 # значение из окружения перебивает .env). Проверка на запись — только там, где
@@ -176,8 +184,12 @@ model-drafter: ## скачать draft head в каталог моделей (FO
 
 # Сверка с раздачей. Дешевле размера — только HEAD: размер и ожидаемый sha256.
 # Хеш локального файла считаем, только если он не гигант (см. HASH_MAX_GIB):
-# sha256 чекпойнта — это 111 GiB чтения на каждый вызов.
-model-info: ## что лежит в каталоге моделей + сверка с раздачей (HASH=1 — sha256 у всех, NO_NET=1 — без сети)
+# sha256 чекпойнта — это ≈2 минуты чтения на каждый вызов (замер 2026-12-02:
+# таблица 47.68 GiB за 1m33s, то есть ≈0.52 GiB/с).
+# HEAD_DUMP=1 — печатать сырые заголовки раздачи (cat -v, чтобы видеть CR):
+# именно этого не хватило 2026-12-02, когда «раздача хеш не сообщила» у всех
+# файлов выглядела как свойство раздачи, а не как наш собственный сбой на CRLF.
+model-info: ## что лежит в каталоге моделей + сверка с раздачей (HASH=1 — sha256 у всех, NO_NET=1 — без сети, HEAD_DUMP=1 — сырые заголовки)
 	@$(MODELS_DIR_SH); \
 	echo "каталог: $$d"; df -h "$$d" | tail -n 1; \
 	if [ -n "$(NO_NET)" ]; then echo "раздачу не спрашивал (NO_NET=1)"; else echo "раздача: $(HF_REPO), HEAD на каждый файл"; fi; \
@@ -187,6 +199,9 @@ model-info: ## что лежит в каталоге моделей + сверк
 	  if [ -f "$$p" ]; then sz=$$(stat -c %s "$$p"); fi; \
 	  if [ -n "$$sz" ]; then hum=$$(printf '%s' "$$sz" | awk '{printf "%.2f GiB", $$1/1073741824}'); else hum="нет"; fi; \
 	  if [ -z "$(NO_NET)" ]; then url="https://huggingface.co/$(HF_REPO)/resolve/main/$$f"; $(MODEL_HEAD_SH); fi; \
+	  if [ -n "$(HEAD_DUMP)" ] && [ -n "$$hdr" ]; then \
+	    echo "  --- сырые заголовки $$f (cat -v: CR виден как ^M) ---"; printf '%s\n' "$$hdr" | cat -v; \
+	  fi; \
 	  if [ -n "$(NO_NET)" ]; then \
 	    if [ -n "$$sz" ]; then v="размер $$sz, раздача не спрашивалась"; else v="локально нет"; fi; \
 	  elif [ "$$code" = 404 ]; then \
@@ -250,8 +265,10 @@ model-update: ## подменить устаревшие файлы (HASH=1 — 
 	    rc=1; continue; \
 	  fi; \
 	  if [ -f "$$pp" ] && [ "$$(stat -c %s "$$pp")" -gt "$$want" ]; then echo "  $$f: докачка больше файла раздачи — перескачиваю с нуля"; rm -f "$$pp"; fi; \
-	  echo "  $$f: качаю ($$why)"; \
-	  if [ ! -f "$$pp" ] || [ "$$(stat -c %s "$$pp")" != "$$want" ]; then \
+	  if [ -f "$$pp" ] && [ "$$(stat -c %s "$$pp")" = "$$want" ]; then \
+	    echo "  $$f: укладываю готовую докачку ($$want байт) — $$why"; \
+	  else \
+	    echo "  $$f: качаю ($$why)"; \
 	    curl -fL --proto '=https' --retry 3 --retry-delay 2 --connect-timeout 20 -C - -o "$$pp" "$$url" \
 	      || { echo "  $$f: качалка не завершилась, $$pp оставлен — перезапустите make model-update"; rc=1; continue; }; \
 	  fi; \

@@ -80,6 +80,15 @@ cache-info: ## состояние дискового prompt-кэша (устро
 # отвергается хороший файл. Поэтому цель спрашивает размер у самой раздачи (HEAD,
 # последний Content-Length после редиректов), а DRAFTER_BYTES — только запасное
 # значение, когда HEAD недоступен.
+#
+# Про sha256 — там ловушка того же рода. Репозиторий лежит на Xet, поэтому
+# привычного `x-repo-lfs-oid` раздача НЕ шлёт (проверено 2026-12-02 живыми
+# заголовками). Хеш файла приходит в `x-linked-etag`: он в кавычках и он же
+# равен sha256 байтов файла (замер на сервере: sha256sum целого файла =
+# 6feed319… = x-linked-etag). НЕ путать с `x-xet-hash` и с `etag` финального
+# ответа CDN (2fc096ee…) — это хеш реконструкции Xet, к байтам файла он не
+# относится, и сверка по нему отвергла бы хороший файл. Формат проверяется
+# регэкспом: etag вида «abc-2» (multipart) хешем не считается.
 HF_REPO       ?= peonist-ai/halogen-qwen3.8-flash-next
 DRAFTER_FILE  ?= qwen38-flash-next-drafter-r2-ht4.hgn
 DRAFTER_BYTES ?= 1488276864
@@ -99,7 +108,8 @@ model-drafter: ## make model-drafter — скачать draft head ($(DRAFTER_FI
 	t="$$d/$(DRAFTER_FILE)"; p="$$t.part"; \
 	hdr=$$(curl -sIL --proto '=https' --retry 3 --retry-delay 2 --connect-timeout 20 "$$url" 2>/dev/null); \
 	want=$$(printf '%s\n' "$$hdr" | awk 'tolower($$0) ~ /^content-length/ {n=$$0; sub(/^[^0-9]+/,"",n); gsub(/[^0-9]/,"",n); if (n+0>0) v=n+0} END {print v+0}'); \
-	oid=$$(printf '%s\n' "$$hdr" | awk 'tolower($$0) ~ /^x-repo-lfs-oid/ {v=$$NF} END {print v}'); \
+	want_sha=$$(printf '%s\n' "$$hdr" | awk 'tolower($$0) ~ /^x-repo-lfs-oid[ \t]*:/ { s=$$0; sub(/^[^:]*:[ \t]*/,"",s); if (s ~ /^sha256:/) { sub(/^sha256:/,"",s); oid=tolower(s) } } tolower($$0) ~ /^x-linked-etag[ \t]*:/ { s=$$0; sub(/^[^:]*:[ \t]*/,"",s); gsub(/[" \t]/,"",s); et=tolower(s) } END { print (oid!="" ? oid : et) }'); \
+	printf '%s' "$$want_sha" | grep -Eq '^[0-9a-f]{64}$$' || want_sha=; \
 	if [ "$${want:-0}" -gt 0 ]; then \
 	  echo "размер раздачи: $$want байт"; \
 	  if [ "$$want" != "$(DRAFTER_BYTES)" ]; then echo "  в Makefile DRAFTER_BYTES=$(DRAFTER_BYTES) — устарел, поправьте"; fi; \
@@ -131,14 +141,12 @@ model-drafter: ## make model-drafter — скачать draft head ($(DRAFTER_FI
 	  echo "первые байты не HGN1 (получено '$$m') — это не файл движка, скорее всего страница ошибки; файл НЕ уложен"; \
 	  rm -f "$$p"; exit 1; \
 	fi; \
-	case "$$oid" in \
-	  sha256:*) \
-	    want_sha=$${oid#sha256:}; got_sha=$$(sha256sum "$$p" | cut -d' ' -f1); \
-	    if [ "$$want_sha" != "$$got_sha" ]; then \
-	      echo "sha256 не совпал с раздачи: $$got_sha != $$want_sha — файл НЕ уложен"; rm -f "$$p"; exit 1; \
-	    fi; echo "sha256 сверен с раздачи: $$got_sha";; \
-	  *) echo "раздача sha256 не сообщила — проверены только размер и HGN1";; \
-	esac; \
+	if [ -n "$$want_sha" ]; then \
+	  got_sha=$$(sha256sum "$$p" | cut -d' ' -f1); \
+	  if [ "$$want_sha" != "$$got_sha" ]; then \
+	    echo "sha256 не совпал с раздачи: $$got_sha != $$want_sha — файл НЕ уложен"; rm -f "$$p"; exit 1; \
+	  fi; echo "sha256 сверен с раздачи: $$got_sha"; \
+	else echo "раздача sha256 не сообщила — проверены только размер и HGN1"; fi; \
 	mv "$$p" "$$t"; \
 	echo "Уложен: $$t ($$s байт)"; \
 	echo "Применится со следующего старта halogen. Проверка: в логе старта строка"; \

@@ -93,27 +93,45 @@ HF_REPO       ?= peonist-ai/halogen-qwen3.8-flash-next
 DRAFTER_FILE  ?= qwen38-flash-next-drafter-r2-ht4.hgn
 DRAFTER_BYTES ?= 1488276864
 
+# Что считаем «файлами модели»: чекпойнт, n-gram-таблица, vision sidecar, draft
+# head и прежняя голова (последняя — только чтобы показать её в model-info;
+# model-update её не трогает, если её нет). Имена — из entrypoint образа и из
+# CHANGELOG пина; источник расхождения «нет в раздаче» — тоже этот список.
+MODEL_FILES    ?= qwen38-flash-next-v2.hgn qwen38-flash-next-ngram.hgn qwen38-flash-next-vision.hgn $(DRAFTER_FILE) qwen38-flash-next-drafter-r2.hgn
+
+# Пороги стоимости, в GiB. sha256 чекпойнта (111 GiB) и таблицы (48 GiB) — это
+# минуты чтения диска на каждый вызов, поэтому по умолчанию хеш считается только
+# у маленьких служебных файлов; HASH=1 — считать у всех. model-update молча не
+# качает файлы больше UPDATE_MAX_GIB (на это есть явный ONLY=<файл>); 0 = без
+# ограничения. NO_NET=1 — раздачу не спрашивать вовсе.
+HASH_MAX_GIB   ?= 8
+UPDATE_MAX_GIB ?= 8
+
+# Один HEAD на файл: code (последный статус после редиректов), want (размер,
+# 0 = раздача не ответила или отвечала не 200) и want_sha (64 hex или пусто).
+# Форму заголовков см. выше: x-repo-lfs-oid → x-linked-etag, x-xet-hash не
+# читается. 404 отличается от сетевого отказа: файла в раздаче просто нет.
+MODEL_HEAD_SH = hdr=$$(curl -sIL --proto '=https' --retry 3 --retry-delay 2 --connect-timeout 20 "$$url" 2>/dev/null); code=$$(printf '%s\n' "$$hdr" | awk 'toupper($$0) ~ /^HTTP\// {c=$$2} END {print c+0}'); want=$$(printf '%s\n' "$$hdr" | awk 'tolower($$0) ~ /^content-length/ {n=$$0; sub(/^[^0-9]+/,"",n); gsub(/[^0-9]/,"",n); if (n+0>0) v=n+0} END {print v+0}'); want_sha=$$(printf '%s\n' "$$hdr" | awk 'tolower($$0) ~ /^x-repo-lfs-oid[ \t]*:/ { s=$$0; sub(/^[^:]*:[ \t]*/,"",s); if (s ~ /^sha256:/) { sub(/^sha256:/,"",s); oid=tolower(s) } } tolower($$0) ~ /^x-linked-etag[ \t]*:/ { s=$$0; sub(/^[^:]*:[ \t]*/,"",s); gsub(/[" \t]/,"",s); et=tolower(s) } END { print (oid!="" ? oid : et) }'); printf '%s' "$$want_sha" | grep -Eq '^[0-9a-f]{64}$$' || want_sha=; if [ "$$code" != 200 ]; then want=0; want_sha=; fi
+
 # Каталог моделей: окружение, иначе .env — по образцу GUARD_CACHE_DIR (пустое
 # значение из окружения перебивает .env). Проверка на запись — только там, где
 # она нужна: каталог на / здесь нормален, в контейнер он едет :ro.
 MODELS_DIR_SH = if [ -n "$${HALOGEN_MODELS_DIR+x}" ]; then test -n "$$HALOGEN_MODELS_DIR" || { echo "HALOGEN_MODELS_DIR передан пустым окружением"; exit 1; }; d="$$HALOGEN_MODELS_DIR"; else d=$$(grep -E '^[[:space:]]*(export[[:space:]]+)?HALOGEN_MODELS_DIR[[:space:]]*=' .env 2>/dev/null | tail -n 1 | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$$//; s/^"(.*)"$$/\1/'); if [ -z "$$d" ]; then echo "HALOGEN_MODELS_DIR не задан ни в окружении, ни в .env"; exit 1; fi; fi; test -d "$$d" || { echo "каталога моделей $$d нет"; exit 1; }
 
-.PHONY: model-drafter model-info
+.PHONY: model-drafter model-info model-update
 
-model-drafter: ## make model-drafter — скачать draft head ($(DRAFTER_FILE)) в каталог моделей
+model-drafter: ## скачать draft head в каталог моделей (FORCE=1 — перескачать)
 	@$(MODELS_DIR_SH); \
 	test -w "$$d" || { echo "каталог моделей $$d недоступен на запись — файлы кладёт пользователь, от которого поднят стек (на сервере halogen)"; exit 1; }; \
 	command -v curl >/dev/null 2>&1 || { echo "нужен curl"; exit 1; }; \
 	url="https://huggingface.co/$(HF_REPO)/resolve/main/$(DRAFTER_FILE)"; \
 	t="$$d/$(DRAFTER_FILE)"; p="$$t.part"; \
-	hdr=$$(curl -sIL --proto '=https' --retry 3 --retry-delay 2 --connect-timeout 20 "$$url" 2>/dev/null); \
-	want=$$(printf '%s\n' "$$hdr" | awk 'tolower($$0) ~ /^content-length/ {n=$$0; sub(/^[^0-9]+/,"",n); gsub(/[^0-9]/,"",n); if (n+0>0) v=n+0} END {print v+0}'); \
-	want_sha=$$(printf '%s\n' "$$hdr" | awk 'tolower($$0) ~ /^x-repo-lfs-oid[ \t]*:/ { s=$$0; sub(/^[^:]*:[ \t]*/,"",s); if (s ~ /^sha256:/) { sub(/^sha256:/,"",s); oid=tolower(s) } } tolower($$0) ~ /^x-linked-etag[ \t]*:/ { s=$$0; sub(/^[^:]*:[ \t]*/,"",s); gsub(/[" \t]/,"",s); et=tolower(s) } END { print (oid!="" ? oid : et) }'); \
-	printf '%s' "$$want_sha" | grep -Eq '^[0-9a-f]{64}$$' || want_sha=; \
+	$(MODEL_HEAD_SH); \
+	if [ "$$code" = 404 ]; then echo "раздача не знает файла $(DRAFTER_FILE) (HTTP 404) — имя берётся из entrypoint образа (DRAFTER_NAME), сверяйте с пином"; exit 1; fi; \
 	if [ "$${want:-0}" -gt 0 ]; then \
 	  echo "размер раздачи: $$want байт"; \
 	  if [ "$$want" != "$(DRAFTER_BYTES)" ]; then echo "  в Makefile DRAFTER_BYTES=$(DRAFTER_BYTES) — устарел, поправьте"; fi; \
-	else want=$(DRAFTER_BYTES); echo "HEAD раздачи не ответил — беру размер из Makefile: $$want"; fi; \
+	else want=$(DRAFTER_BYTES); echo "HEAD раздачи не ответил (код $$code) — беру размер из Makefile: $$want"; fi; \
 	if [ -f "$$t" ] && [ "$$(stat -c %s "$$t")" = "$$want" ] && [ -z "$(FORCE)" ]; then \
 	  echo "$(DRAFTER_FILE) уже на месте: $$t ($$want байт)"; \
 	  echo "перескачать: make model-drafter FORCE=1"; exit 0; \
@@ -153,14 +171,93 @@ model-drafter: ## make model-drafter — скачать draft head ($(DRAFTER_FI
 	echo "  halogen: draft head $(DRAFTER_FILE)"; \
 	echo "вместо «draft head: the checkpoint's own»."
 
-model-info: ## что лежит в каталоге моделей (чекпойнт, таблица, vision, draft head)
+# Сверка с раздачей. Дешевле размера — только HEAD: размер и ожидаемый sha256.
+# Хеш локального файла считаем, только если он не гигант (см. HASH_MAX_GIB):
+# sha256 чекпойнта — это 111 GiB чтения на каждый вызов.
+model-info: ## что лежит в каталоге моделей + сверка с раздачей (HASH=1 — sha256 у всех, NO_NET=1 — без сети)
 	@$(MODELS_DIR_SH); \
 	echo "каталог: $$d"; df -h "$$d" | tail -n 1; \
-	for f in qwen38-flash-next-v2.hgn qwen38-flash-next-ngram.hgn qwen38-flash-next-vision.hgn $(DRAFTER_FILE) qwen38-flash-next-drafter-r2.hgn; do \
-	  if [ -f "$$d/$$f" ]; then \
-	    printf '  %-42s %s\n' "$$f" "$$(stat -c %s "$$d/$$f" | awk '{printf "%.2f GiB", $$1/1073741824}')"; \
-	  else printf '  %-42s %s\n' "$$f" "нет"; fi; \
-	done
+	if [ -n "$(NO_NET)" ]; then echo "раздачу не спрашивал (NO_NET=1)"; else echo "раздача: $(HF_REPO), HEAD на каждый файл"; fi; \
+	stale=0; \
+	for f in $(MODEL_FILES); do \
+	  p="$$d/$$f"; sz=""; code=0; want=0; want_sha=; \
+	  if [ -f "$$p" ]; then sz=$$(stat -c %s "$$p"); fi; \
+	  if [ -n "$$sz" ]; then hum=$$(printf '%s' "$$sz" | awk '{printf "%.2f GiB", $$1/1073741824}'); else hum="нет"; fi; \
+	  if [ -z "$(NO_NET)" ]; then url="https://huggingface.co/$(HF_REPO)/resolve/main/$$f"; $(MODEL_HEAD_SH); fi; \
+	  if [ -n "$(NO_NET)" ]; then \
+	    if [ -n "$$sz" ]; then v="размер $$sz, раздача не спрашивалась"; else v="локально нет"; fi; \
+	  elif [ "$$code" = 404 ]; then \
+	    if [ -n "$$sz" ]; then v="локально есть, в раздаче такого файла нет (404)"; else v="нет ни локально, ни в раздаче (404)"; fi; \
+	  elif [ "$$code" != 200 ]; then v="раздача не ответила (код $$code)"; \
+	  elif [ -z "$$sz" ]; then v="в раздаче есть ($$want байт), локально нет — make model-update ONLY=$$f"; \
+	  elif [ "$$sz" != "$$want" ]; then v="РАЗМЕР НЕ ТОТ: $$sz, раздача отдаёт $$want"; stale=$$((stale+1)); \
+	  elif [ -n "$$want_sha" ] && { [ "$$sz" -le $$(($(HASH_MAX_GIB) * 1073741824)) ] || [ -n "$(HASH)" ]; }; then \
+	    got=$$(sha256sum "$$p" | cut -d' ' -f1); \
+	    if [ "$$got" = "$$want_sha" ]; then v="sha256 совпал ($$(printf '%.12s' "$$got")…)"; \
+	    else v="SHA256 НЕ СОВПАЛ: $$got, раздача отдаёт $$want_sha"; stale=$$((stale+1)); fi; \
+	  elif [ -n "$$want_sha" ]; then v="размер совпал, sha256 не считали (больше $(HASH_MAX_GIB) GiB — HASH=1)"; \
+	  else v="размер совпал, раздача хеш не сообщила"; fi; \
+	  printf '  %-40s %10s  %s\n' "$$f" "$$hum" "$$v"; \
+	done; \
+	echo; \
+	if [ "$$stale" -gt 0 ]; then echo "расхождений с раздачей: $$stale — make model-update"; else echo "расхождений с раздачей нет"; fi
+
+# Только подмена устаревшего. Отсутствующий файл НЕ качается: vision sidecar или
+# прежняя голова могут отсутствовать намеренно (вопрос 7.1, пин), поэтому чужое
+# молча не приносим — только явным ONLY=<файл>. Признак устаревания для гигантов
+# — только размер (их sha256 не считаем, см. HASH_MAX_GIB).
+model-update: ## подменить устаревшие файлы модели (ONLY=<файл> — и отсутствующий; HASH=1, UPDATE_MAX_GIB)
+	@$(MODELS_DIR_SH); \
+	test -w "$$d" || { echo "каталог моделей $$d недоступен на запись — файлы кладёт пользователь, от которого поднят стек (на сервере halogen)"; exit 1; }; \
+	command -v curl >/dev/null 2>&1 || { echo "нужен curl"; exit 1; }; \
+	list="$(ONLY)"; if [ -z "$$list" ]; then list="$(MODEL_FILES)"; fi; \
+	rc=0; did=0; skip=0; \
+	for f in $$list; do \
+	  url="https://huggingface.co/$(HF_REPO)/resolve/main/$$f"; p="$$d/$$f"; pp="$$p.part"; \
+	  $(MODEL_HEAD_SH); \
+	  if [ "$$code" = 404 ]; then echo "  $$f: в раздаче такого файла нет (404) — пропускаю"; skip=$$((skip+1)); continue; fi; \
+	  if [ "$$want" = 0 ]; then echo "  $$f: раздача не ответила (код $$code) — пропускаю"; rc=1; skip=$$((skip+1)); continue; fi; \
+	  sz=0; if [ -f "$$p" ]; then sz=$$(stat -c %s "$$p"); fi; \
+	  why=; \
+	  if [ "$$sz" = 0 ] && [ -z "$(ONLY)" ]; then \
+	    echo "  $$f: локально нет (в раздаче $$want байт) — молча не качаю, только явно: make model-update ONLY=$$f"; \
+	    skip=$$((skip+1)); continue; \
+	  elif [ "$$sz" = 0 ]; then why="локально нет"; \
+	  elif [ "$$sz" != "$$want" ]; then why="размер $$sz != раздачи $$want"; \
+	  elif [ -n "$$want_sha" ] && { [ "$$sz" -le $$(($(HASH_MAX_GIB) * 1073741824)) ] || [ -n "$(HASH)" ]; }; then \
+	    got=$$(sha256sum "$$p" | cut -d' ' -f1); [ "$$got" = "$$want_sha" ] || why="sha256 не совпал"; \
+	  fi; \
+	  if [ -n "$(FORCE)" ] && [ -z "$$why" ]; then why="FORCE=1"; fi; \
+	  if [ -z "$$why" ]; then echo "  $$f: актуален ($$sz байт)"; continue; fi; \
+	  cap=$$(($(UPDATE_MAX_GIB) * 1073741824)); \
+	  if [ $(UPDATE_MAX_GIB) -gt 0 ] && [ "$$want" -gt $$cap ] && [ -z "$(ONLY)" ]; then \
+	    echo "  $$f: устарел ($$why), но $$want байт — больше UPDATE_MAX_GIB=$(UPDATE_MAX_GIB); качать сознательно: make model-update ONLY=$$f"; \
+	    skip=$$((skip+1)); continue; \
+	  fi; \
+	  need=$$(( (want + sz) / 1024 + 1048576 )); free=$$(df -Pk "$$d" | awk 'NR==2 {print $$4}'); \
+	  if [ "$$free" -lt "$$need" ]; then \
+	    echo "  $$f: нужно $$need KiB свободно (новый файл + старый + 1 GiB), на разделе $$d свободно $$free — НЕ качаю"; \
+	    rc=1; continue; \
+	  fi; \
+	  if [ -f "$$pp" ] && [ "$$(stat -c %s "$$pp")" -gt "$$want" ]; then echo "  $$f: докачка больше файла раздачи — перескачиваю с нуля"; rm -f "$$pp"; fi; \
+	  echo "  $$f: качаю ($$why)"; \
+	  if [ ! -f "$$pp" ] || [ "$$(stat -c %s "$$pp")" != "$$want" ]; then \
+	    curl -fL --proto '=https' --retry 3 --retry-delay 2 --connect-timeout 20 -C - -o "$$pp" "$$url" \
+	      || { echo "  $$f: качалка не завершилась, $$pp оставлен — перезапустите make model-update"; rc=1; continue; }; \
+	  fi; \
+	  s=$$(stat -c %s "$$pp"); \
+	  if [ "$$s" != "$$want" ]; then echo "  $$f: размер $$s != $$want — НЕ уложен, $$pp оставлен для докачки"; rc=1; continue; fi; \
+	  m=$$(head -c 4 "$$pp"); \
+	  if [ "$$m" != "HGN1" ]; then echo "  $$f: первые байты не HGN1 ('$$m') — НЕ уложен, докачка удалена"; rm -f "$$pp"; rc=1; continue; fi; \
+	  if [ -n "$$want_sha" ]; then \
+	    got=$$(sha256sum "$$pp" | cut -d' ' -f1); \
+	    if [ "$$got" != "$$want_sha" ]; then echo "  $$f: sha256 скачанного не совпал ($$got) — НЕ уложен, докачка удалена"; rm -f "$$pp"; rc=1; continue; fi; \
+	  fi; \
+	  mv "$$pp" "$$p"; echo "  $$f: уложен ($$s байт)"; did=$$((did+1)); \
+	done; \
+	echo; echo "обновлено: $$did, пропущено: $$skip"; \
+	if [ "$$did" -gt 0 ]; then echo "применится со следующего старта halogen: make down && make up"; fi; \
+	exit $$rc
 
 # --- Ключи пользователей (auth-provider перечитывает keys.acl по mtime) ---
 
@@ -239,3 +336,14 @@ cert: ## make cert CERT_EMAIL=admin@... — выпуск сертификата 
 cert-renew: ## продлить сертификаты и перезапустить waf (иначе Caddy держит старый)
 	sudo certbot renew
 	-$(PODMAN) restart halogen-waf
+
+# Список строится из `##`-комментариев у целей, поэтому он не устаревает: цель без
+# комментария сюда не попадёт. Регулярки — без ленивых квантификаторов: на сервере
+# awk это mawk, а не gawk.
+help: ## этот список
+	@echo 'Цели ниже выполняются НА СЕРВЕРЕ-ХОСТЕ (podman + podman-compose), не в песочнице агента.'
+	@echo 'LAN_IP и HALOGEN_CACHE_DIR_HOST берутся из .env; без них up/public-up падают намеренно.'
+	@echo 'model-*: ONLY=<файл> — один файл, HASH=1 — считать sha256 у всех, NO_NET=1 — без'
+	@echo 'раздачи, FORCE=1 — перескачать даже совпавший, HASH_MAX_GIB/UPDATE_MAX_GIB — пороги.'
+	@echo
+	@awk 'BEGIN {FS = ":.*## "} /^[A-Za-z0-9_.-]+:.*## / {sub(/^ +/, "", $$2); printf "  %-15s %s\n", $$1, $$2}' $(MAKEFILE_LIST)

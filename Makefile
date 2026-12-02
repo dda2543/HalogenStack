@@ -58,6 +58,80 @@ cache-info: ## состояние дискового prompt-кэша (устро
 	df -h "$$d" 2>/dev/null | tail -n 2; \
 	printf 'размер каталога: '; du -sh "$$d" 2>/dev/null | cut -f1
 
+# --- Служебные файлы модели -------------------------------------------------
+# HALOGEN_DOWNLOAD в стеке выключен намеренно: /models смонтирован `:ro`, и у
+# контейнера нет маршрута наружу (цель 6). Значит новые служебные файлы движка
+# докладываются руками с хоста — от того же пользователя, которому принадлежит
+# каталог моделей (на сервере это `halogen`).
+#
+# Draft head — файл 0.20.6 и новее: +4…6% к генерации, содержимое ответов не
+# меняет (reference docs/FLAGS.md, строка HALOGEN_CK_OVERLAY). Если файла нет,
+# entrypoint молча оставляет родную голову чекпойнта и печатает `draft head: the
+# checkpoint's own` — то есть апгрейд без файла выглядит как потеря скорости.
+# Имя и размер — те же, что в образе: reference deploy/entrypoint.sh
+# (DRAFTER_NAME, DRAFTER_BYTES). Для пина 0.20.6 имя другое: …-drafter-r2.hgn.
+# Рядом с файлом движок терпит и прежнюю голову; своя голова чекпойнта
+# возвращается явным HALOGEN_CK_OVERLAY=none.
+HF_REPO       ?= peonist-ai/halogen-qwen3.8-flash-next
+DRAFTER_FILE  ?= qwen38-flash-next-drafter-r2-ht4.hgn
+DRAFTER_BYTES ?= 1488500000
+
+# Каталог моделей: окружение, иначе .env — по образцу GUARD_CACHE_DIR (пустое
+# значение из окружения перебивает .env). Проверка на запись — только там, где
+# она нужна: каталог на / здесь нормален, в контейнер он едет :ro.
+MODELS_DIR_SH = if [ -n "$${HALOGEN_MODELS_DIR+x}" ]; then test -n "$$HALOGEN_MODELS_DIR" || { echo "HALOGEN_MODELS_DIR передан пустым окружением"; exit 1; }; d="$$HALOGEN_MODELS_DIR"; else d=$$(grep -E '^[[:space:]]*(export[[:space:]]+)?HALOGEN_MODELS_DIR[[:space:]]*=' .env 2>/dev/null | tail -n 1 | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$$//; s/^"(.*)"$$/\1/'); if [ -z "$$d" ]; then echo "HALOGEN_MODELS_DIR не задан ни в окружении, ни в .env"; exit 1; fi; fi; test -d "$$d" || { echo "каталога моделей $$d нет"; exit 1; }
+
+.PHONY: model-drafter model-info
+
+model-drafter: ## make model-drafter — скачать draft head ($(DRAFTER_FILE)) в каталог моделей
+	@$(MODELS_DIR_SH); \
+	test -w "$$d" || { echo "каталог моделей $$d недоступен на запись — файлы кладёт пользователь, от которого поднят стек (на сервере halogen)"; exit 1; }; \
+	command -v curl >/dev/null 2>&1 || { echo "нужен curl"; exit 1; }; \
+	t="$$d/$(DRAFTER_FILE)"; p="$$t.part"; \
+	if [ -f "$$t" ] && [ "$$(stat -c %s "$$t")" = "$(DRAFTER_BYTES)" ] && [ -z "$(FORCE)" ]; then \
+	  echo "$(DRAFTER_FILE) уже на месте: $$t ($(DRAFTER_BYTES) байт)"; \
+	  echo "перескачать: make model-drafter FORCE=1"; exit 0; \
+	fi; \
+	need=2097152; free=$$(df -Pk "$$d" | awk 'NR==2 {print $$4}'); \
+	if [ "$$free" -lt "$$need" ]; then \
+	  echo "на разделе $$d свободно $$free KiB — нужно не меньше 2 GiB (файл $(DRAFTER_BYTES) байт); качать на / против правил 2026-10-28"; exit 1; \
+	fi; \
+	if [ -f "$$p" ]; then \
+	  s=$$(stat -c %s "$$p"); \
+	  if [ "$$s" = "$(DRAFTER_BYTES)" ]; then echo "готовая докачка $$p ($$s байт) — проверяю и укладываю"; \
+	  else echo "неполная докачка $$p ($$s байт) — продолжаю с этого места"; fi; \
+	else echo "качаю https://huggingface.co/$(HF_REPO)/resolve/main/$(DRAFTER_FILE)"; \
+	fi; \
+	if [ ! -f "$$p" ] || [ "$$(stat -c %s "$$p")" != "$(DRAFTER_BYTES)" ]; then \
+	  curl -fL --proto '=https' --retry 3 --retry-delay 2 --connect-timeout 20 -C - -o "$$p" \
+	    "https://huggingface.co/$(HF_REPO)/resolve/main/$(DRAFTER_FILE)" \
+	    || { echo "качалка не завершилась; $$p оставлен — перезапустите make model-drafter, докачка продолжится"; exit 1; }; \
+	fi; \
+	s=$$(stat -c %s "$$p"); \
+	if [ "$$s" != "$(DRAFTER_BYTES)" ]; then \
+	  echo "размер $$s != $(DRAFTER_BYTES) — файл НЕ уложен, $$p оставлен для докачки"; exit 1; \
+	fi; \
+	m=$$(head -c 4 "$$p"); \
+	if [ "$$m" != "HGN1" ]; then \
+	  echo "первые байты не HGN1 (получено '$$m') — это не файл движка, скорее всего страница ошибки; файл НЕ уложен"; \
+	  rm -f "$$p"; exit 1; \
+	fi; \
+	mv "$$p" "$$t"; \
+	echo "Уложен: $$t ($$s байт)"; \
+	sha256sum "$$t"; \
+	echo "Применится со следующего старта halogen. Проверка: в логе старта строка"; \
+	echo "  halogen: draft head $(DRAFTER_FILE)"; \
+	echo "вместо «draft head: the checkpoint's own»."
+
+model-info: ## что лежит в каталоге моделей (чекпойнт, таблица, vision, draft head)
+	@$(MODELS_DIR_SH); \
+	echo "каталог: $$d"; df -h "$$d" | tail -n 1; \
+	for f in qwen38-flash-next-v2.hgn qwen38-flash-next-ngram.hgn qwen38-flash-next-vision.hgn $(DRAFTER_FILE) qwen38-flash-next-drafter-r2.hgn; do \
+	  if [ -f "$$d/$$f" ]; then \
+	    printf '  %-42s %s\n' "$$f" "$$(stat -c %s "$$d/$$f" | awk '{printf "%.2f GiB", $$1/1073741824}')"; \
+	  else printf '  %-42s %s\n' "$$f" "нет"; fi; \
+	done
+
 # --- Ключи пользователей (auth-provider перечитывает keys.acl по mtime) ---
 
 key-add: ## make key-add NAME=agent1 (новая запись; для смены значения — key-rotate)

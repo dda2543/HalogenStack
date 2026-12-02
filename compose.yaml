@@ -22,7 +22,12 @@ volumes:
 
 services:
   halogen-flash-server:
-    image: ghcr.io/peonist-ai/halogen-flash-server:0.20.4
+    # Пин 0.21.0 (поднят 2026-12-02 с 0.20.4). Рядом с чекпойнтом на хосте обязан
+    # лежать draft head qwen38-flash-next-drafter-r2-ht4.hgn (1.4 GiB, +4…6% к
+    # генерации): HALOGEN_DOWNLOAD выключен, /models примонтирован :ro, поэтому
+    # файл докладывается с хоста — `make model-drafter`, проверка в `check.sh`.
+    # Без файла образ молча использует родную голову чекпойнта.
+    image: ghcr.io/peonist-ai/halogen-flash-server:0.21.0
     container_name: halogen-flash-server
     restart: unless-stopped
     networks: [internal]

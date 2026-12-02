@@ -374,6 +374,32 @@ sec_A() {
   if [ -n "$pc" ]; then
     info "записей prompt-кэша: $pc (формула: слоты × (3 + 2×ветвления) — при 4 слотах и ветвлениях 3 ждём 36)"
   fi
+  # Draft head (0.20.6+, +4…6% к генерации, ответы не меняет). Файл кладётся
+  # с хоста — `make model-drafter`: HALOGEN_DOWNLOAD в стеке выключен, а /models
+  # примонтирован :ro, так что образ скачать его не может. Без файла движок
+  # использует родную голову чекпойнта и пишет об этом отдельной строкой:
+  # апгрейд без файла выглядит как потеря ~5% скорости без объяснения.
+  if printf '%s' "$log" | grep -q "draft head: the checkpoint's own"; then
+    info "draft head НЕ подхвачен: $(printf '%s' "$log" | grep -m1 "draft head: the checkpoint's own" | cut -c1-110)"
+    info "  → ~4–6% генерации лежат в файле: make model-drafter, затем перезапуск контейнера"
+  elif printf '%s' "$log" | grep -q 'halogen: draft head '; then
+    pass "draft head подхвачен: $(printf '%s' "$log" | grep -m1 'halogen: draft head ' | cut -c1-110)"
+  fi
+  # 0.20.7: режим одновременности стал дефолтным (ход при temperature 0 не
+  # зависит от числа одновременных запросов). Раскрывается на >4 запросах только
+  # с HALOGEN_KV_SLOTS=16 — у нас 4 слотов, это решение не менялось (§7.2).
+  if printf '%s' "$log" | grep -q 'concurrency mode on'; then
+    info "режим одновременности включён (дефолт с 0.20.7)"
+  fi
+  # 0.21.0: хост с CmaTotal: 0 больше не вычетает CmaFree из доступной памяти.
+  # У нашего сервера CmaTotal 0, а CmaFree плавает (0.7…13.3 GiB) — на 0.20.4 из-за
+  # этого pre-flight недооценивал память: «NOTE 13.3 GiB … contiguous-allocator
+  # pool the GPU cannot use». На 0.21.0 строки быть не должно.
+  local cma; cma=$(printf '%s' "$log" | grep -m1 'contiguous-allocator pool')
+  if [ -n "$cma" ]; then
+    info "CMA: $(printf '%s' "$cma" | cut -c1-110)"
+    info "  на 0.21.0 при CmaTotal 0 этой строки быть не должно (проверьте Cma в /proc/meminfo хоста)"
+  fi
   # Не ошибка, но объяснение медленного prefill: чужая память до старта вычитается
   # из file cache, где живёт n-gram-таблица 47.7 GiB.
   local ramwarn; ramwarn=$(printf '%s' "$log" | grep -m1 'of host RAM is in use before this server starts')
@@ -396,7 +422,7 @@ sec_A() {
 }
 
 sec_A1() {
-  section "A1. Регрессии после обновления образа (0.19.1 / 0.20.0 / 0.20.1–0.20.4)"
+  section "A1. Регрессии после обновления образа (0.19.1 / 0.20.x / 0.21.0)"
 
   # Давление KV-пула и prompt-кэша за всю жизнь контейнера. Порог тревоги из
   # CLAUDE.md §5: вытеснение записей кэша вместе с пулом на 9x% означает, что
@@ -457,6 +483,12 @@ sec_A1() {
 
   skip "крах при конкурентных strict tool calls (0.20.0) — наблюдается только в бою, §A1"
   skip "скорость против прежних 67–73 t/s — нужен прогон Claude Code, §A1"
+  # 0.21.0: запрос, у которого единственный tool — серверный web_search, обязан
+  # получить 400 (без HALOGEN_WEB_SEARCH_URL). Форму server-tool в справочнике не
+  # описали (только FLAGS.md:52 словами), поэтому проверять кодом рано: неверная
+  # форма дала бы 200 и проверка падала бы по неверной причине. Живой признак —
+  # Claude Code со встроенным WebSearch у кого-то из агентов.
+  skip "web_search как единственный tool = 400 (0.21.0) — форма запроса в справочнике не описана, §A1"
 }
 
 sec_B() {

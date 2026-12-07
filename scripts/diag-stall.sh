@@ -131,6 +131,11 @@ first_agent_key_name() { # $1=файл
 }
 
 KEY=""; KEY_SOURCE=""
+# Модель для нагрузочного запроса и проб «ещё жив ли». Объявлена именно здесь:
+# в режиме --watch секции нагрузки нет, а probe_once на неё ссылается, и без
+# объявления `set -u` ронял весь сэмплер на первой пробе (прогон 2026-12-07).
+# Пустая = «не знаем» — пробы генерации тогда выключены (см. resolve_model).
+MODEL=""
 resolve_key() {
   if [ -n "${CHECK_KEY:-}" ]; then KEY=$CHECK_KEY; KEY_SOURCE="окружение CHECK_KEY"; return 0; fi
   local kf; kf=$(keys_file_path)
@@ -148,6 +153,16 @@ resolve_key() {
   if [ -n "$w" ]; then KEY=$w; KEY_SOURCE="WEBUI_SERVICE_KEY"; return 0; fi
   fail "ключ не найден: CHECK_KEY, --key-name NAME или make key-add"
   return 1
+}
+
+# Модель для проб и нагрузки: первая из /v1/models. Вынесено из sec_load —
+# в --watch нагрузочной секции нет, а пробы генерации без модели не работают.
+resolve_model() {
+  [ "$HAVE_CURL" = 1 ] || return 1
+  [ -n "$KEY" ] || return 1
+  MODEL=$(http_body -H "Authorization: Bearer $KEY" "$BASE/v1/models" \
+          | grep -o '"id":"[^"]*"' | head -n 1 | cut -d'"' -f4)
+  [ -n "$MODEL" ]
 }
 
 LAN=$(cfg_get LAN_IP)
@@ -686,6 +701,9 @@ except Exception:
   fi
   r=$(curl -s -o /dev/null --max-time 20 -w '%{http_code} %{time_total}' "$BASE/healthz" 2>/dev/null)
   printf '%s\thealthz\t%s\n' "$ep" "${r:-000 0}" >> "$PROBE_FILE"
+  # генерацию пробуем только когда знаем модель: без неё запрос невалиден,
+  # а врать в колонке gen («не отвечает») нельзя — там решается диагноз
+  if [ -z "$MODEL" ]; then return 0; fi
   body=$(printf '{"model":"%s","messages":[{"role":"user","content":"ок"}],"max_tokens":8}' "$MODEL")
   # тело пишем в файл: при не-200 оно и есть ответ на вопрос «кто отказал»
   t=$(mktemp "${TMPDIR:-/tmp}/diag-probe-body.XXXXXX")
@@ -887,10 +905,19 @@ sec_watch() {
   POOL_FILE=$(mktemp "${TMPDIR:-/tmp}/diag-pool.XXXXXX.tsv")
   PROBE_FAIL_DIR=$(mktemp -d "${TMPDIR:-/tmp}/diag-probe-fail.XXXXXX")
   info "пишу сэмплер, пробы и снимки пула ${WATCH} с; Ctrl-C прерывает и печатает сводку"
+  if [ -n "$MODEL" ]; then info "пробы генерации включены: модель $MODEL, ключ $KEY_SOURCE (значение не печатается)"
+  else info "пробы генерации ВЫКЛЮЧЕНЫ (модель не определена) — в своде не будет колонки gen"; fi
   sampler "$tsv" "$INTERVAL" "$PROBE_EVERY" "$WATCH" &
   local smp=$!
   trap "kill $smp 2>/dev/null" INT
-  while kill -0 "$smp" 2>/dev/null; do sleep 2; done
+  # Зомби проходит `kill -0`, поэтому мёртвый сэмплер означал бы вечное ожидание
+  # под баннером «пишу сэмплер» — сбор не идёт, а выглядит будто идёт. Ровно так
+  # и случилось 2026-12-07, когда probe_once упал на незаданной MODEL.
+  while :; do
+    kill -0 "$smp" 2>/dev/null || break
+    case "$(ps -o stat= -p "$smp" 2>/dev/null)" in Z*|"") break ;; esac
+    sleep 2
+  done
   wait "$smp" 2>/dev/null
   trap - INT
   if [ "$HAVE_JOURNALCTL" = 1 ]; then
@@ -911,8 +938,7 @@ sec_load() {
   if [ -z "$KEY" ]; then skip "ключа нет — нагрузку не гоняем"; return 0; fi
   local code; code=$(http_code "$BASE/healthz")
   if [ "$code" != "200" ]; then fail "$BASE/healthz вернул $code — стек не отвечает, нагрузку не гоняем"; return 0; fi
-  MODEL=$(http_body -H "Authorization: Bearer $KEY" "$BASE/v1/models" | grep -o '"id":"[^"]*"' | head -n 1 | cut -d'"' -f4)
-  if [ -z "$MODEL" ]; then fail "/v1/models не отдал модель (ключ $KEY_SOURCE)"; return 0; fi
+  if ! resolve_model; then fail "/v1/models не отдал модель (ключ $KEY_SOURCE)"; return 0; fi
   info "модель: $MODEL ; ключ: $KEY_SOURCE (значение не печатается)"
   info "промпт: ${PROMPT_KIB} KiB случайного текста (холодный prefill + промахи по n-gram-таблице), max_tokens=$TOKENS"
   note "запрос возьмёт ~(prompt+max_tokens) позиций пула и несколько минут GPU. Симтом чаще ловится, когда агенты уже работают"
@@ -1078,6 +1104,7 @@ if [ "$DO_PASSIVE" = 1 ]; then
 fi
 if [ "$WATCH" != 0 ]; then
   resolve_key || info "без ключа пробы генерации не пойдут"
+  resolve_model || info "модель не определена (/v1/models) — пробы генерации выключены, сэмплер пишет остальное"
   sec_watch
 elif [ "$DO_LOAD" = 1 ]; then
   resolve_key || info "без ключа нагрузка пропускается"

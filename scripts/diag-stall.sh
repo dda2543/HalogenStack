@@ -22,6 +22,10 @@
 #   bash scripts/diag-stall.sh --tokens 16000 --prompt-kib 200
 #   bash scripts/diag-stall.sh --pool-every 5 --probe-every 10
 #   bash scripts/diag-stall.sh --watch 3600   # час пассивного наблюдения в бою
+#   bash scripts/diag-stall.sh --watch 86400 --gen-every 60
+#     суточное наблюдение: дешёвые пробы (inner/healthz) каждые 10 с, а генерация
+#     раз в минуту — каждая проба генерации это живой разговор в одном из 4 слотов
+#     и запись в prompt-кэш, то есть наблюдатель мешает наблюдаемому
 #   bash scripts/diag-stall.sh --key-name agent1
 #   CHECK_KEY=... bash scripts/diag-stall.sh
 #
@@ -62,12 +66,13 @@ TOKENS=16000          # max_tokens нагрузочного запроса
 MAX_TIME=900          # потолок на нагрузочный запрос, с
 INTERVAL=1            # период сэмплера, с
 PROBE_EVERY=10        # раз в N секунд дёргать «ещё жив ли»
+GEN_EVERY=0           # раз в N секунд пробовать генерацию; 0 = на каждой пробе
 POOL_EVERY=5          # раз в N секунд снимать пул/очередь из контейнера
 WATCH=0               # >0: пассивное наблюдение N секунд без нагрузочного запроса
 OUTDIR=""
 TIMEOUT=20            # таймаут коротких HTTP-вызовов
 
-usage() { sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -78,6 +83,7 @@ while [ $# -gt 0 ]; do
     --max-time)  MAX_TIME=${2:?}; shift 2 ;;
     --interval)  INTERVAL=${2:?}; shift 2 ;;
     --probe-every) PROBE_EVERY=${2:?}; shift 2 ;;
+    --gen-every)   GEN_EVERY=${2:?}; shift 2 ;;
     --pool-every)  POOL_EVERY=${2:?}; shift 2 ;;
     --watch)       WATCH=${2:?}; shift 2 ;;
     --outdir)    OUTDIR=${2:?}; shift 2 ;;
@@ -675,8 +681,8 @@ sec_api() {
 # Проба «ещё жив ли» двумя разными маршрутами: /healthz не трогает GPU и слоты,
 # генерация трогает. Без разделения «прокси жив, а генерация стоит» неотличимо
 # от «не отвечает ничего». Коды пишутся как есть: 000 = таймаут или отказ коннекта.
-probe_once() { # $1=epoch
-  local ep=$1 r body code t
+probe_once() { # $1=epoch $2=пробовать ли генерацию (0 = пропустить)
+  local ep=$1 dogen=${2:-1} r body code t
   # inner — health ИЗНУТРИ контейнера, минуя сетевой стек хоста вовсе. Это
   # решающая проба: inner живой при мёртвых healthz/gen = halogen в порядке,
   # лёг сетевой путь (NIC/драйвер/ARP), а не инференс.
@@ -702,8 +708,11 @@ except Exception:
   r=$(curl -s -o /dev/null --max-time 20 -w '%{http_code} %{time_total}' "$BASE/healthz" 2>/dev/null)
   printf '%s\thealthz\t%s\n' "$ep" "${r:-000 0}" >> "$PROBE_FILE"
   # генерацию пробуем только когда знаем модель: без неё запрос невалиден,
-  # а врать в колонке gen («не отвечает») нельзя — там решается диагноз
-  if [ -z "$MODEL" ]; then return 0; fi
+  # а врать в колонке gen («не отвечает») нельзя — там решается диагноз.
+  # dogen=0 — пропуск по --gen-every: каждая такая проба это живой разговор в
+  # одном из 4 слотов и запись prompt-кэша, в длинных наблюдениях её дёргают
+  # реже, чем inner/healthz, чтобы наблюдатель не мешал наблюдаемому
+  if [ -z "$MODEL" ] || [ "$dogen" = 0 ]; then return 0; fi
   body=$(printf '{"model":"%s","messages":[{"role":"user","content":"ок"}],"max_tokens":8}' "$MODEL")
   # тело пишем в файл: при не-200 оно и есть ответ на вопрос «кто отказал»
   t=$(mktemp "${TMPDIR:-/tmp}/diag-probe-body.XXXXXX")
@@ -735,8 +744,8 @@ pool_once() { # $1=epoch
   [ -n "$out" ] && printf '%s\t%s\n' "$1" "$out" >> "$POOL_FILE"
 }
 
-sampler() { # $1=tsv $2=период $3=probe_every $4=длительность_сек
-  local tsv=$1 per=$2 probe=$3 dur=$4
+sampler() { # $1=tsv $2=период $3=probe_every $4=длительность_сек $5=gen_every
+  local tsv=$1 per=$2 probe=$3 dur=$4 gen=${5:-0}
   local t0 now i=0 last_pool=0
   t0=$(date +%s)
   printf 'epoch\tload1\tmemavail_kib\tmlocked_kib\tpgscan_direct\tcompact_stall\tpgmajfault\tpsi_mem_some\tpsi_mem_total\tpsi_io_some\tpsi_io_total\tgpbusy\tgtt_gib\tdstate\tnic_state\tnic_carrier\tnic_drop\tnic_err\tnic_wlq\tnic_level\n' > "$tsv"
@@ -783,7 +792,11 @@ sampler() { # $1=tsv $2=период $3=probe_every $4=длительность_
     # Проба «ещё жив ли» — В ФОНЕ. Синхронная проба зависла бы вместе с сервером
     # и съела ровно те секунды, ради которых ведётся сэмплер.
     if [ "$probe" != 0 ] && [ $((i % probe)) = 0 ] && [ -n "$KEY" ]; then
-      probe_once "$now" &
+      # генерация — только на своих тиках (--gen-every): inner/healthz дешёвые,
+      # а она занимает слот и пишет prompt-кэш
+      local dogen=1
+      [ "$gen" != 0 ] && [ $((i % gen)) != 0 ] && dogen=0
+      probe_once "$now" "$dogen" &
     fi
     # Состояние пула — тоже в фоне и тоже ВО ВРЕМЯ нагрузки: мгновенные датчики
     # (waiting_for_room, busy_regions) после прогона уже нули.
@@ -836,7 +849,8 @@ print_summaries() { # $1=tsv
   # пробы «ещё жив ли» — главный измеряемый симптом. healthz и генерация
   # разделены: «прокси жив, генерация стоит» и «не отвечает ничего» — разные диагнозы.
   if [ -s "$PROBE_FILE" ]; then
-    info "пробы «ещё жив ли» (раз в ${PROBE_EVERY} с, параллельно нагрузке):"
+    local gtxt="на каждой пробе"; [ "$GEN_EVERY" != 0 ] && gtxt="раз в ${GEN_EVERY} с"
+    info "пробы «ещё жив ли» (раз в ${PROBE_EVERY} с, генерация — ${gtxt}):"
     awk -F'\t' '
       { split($3, a, " "); c = a[1]; t = a[2] + 0
         n[$2]++; sum[$2] += t
@@ -863,21 +877,29 @@ print_summaries() { # $1=tsv
   # пул ВО ВРЕМЯ нагрузки — решает вопрос «ждал ли запрос места»
   if [ -s "$POOL_FILE" ]; then
     info "пул и очередь во время нагрузки ($(wc -l < "$POOL_FILE") снимков по ${POOL_EVERY} с):"
+    # Колонки POOL_FILE (их порядок задаёт POOL_SNIPPET): 1 epoch, 2 used,
+    # 3 usage_ratio, 4 waiting_for_room, 5 room_clamped, 6 busy_regions,
+    # 7 held_regions, 8 dropped, 9 evicted, 10 queue_waited_total,
+    # 11 queue_wait_seconds_total, 12 queue_wait_longest_seconds.
+    # Максимумы инициализируем нулём: иначе нулевой прогон печатает пустоту.
     awk -F'\t' '
+      BEGIN { mxu = 0; mxw = 0; mxb = 0; mxh = 0; mxq = 0 }
       { n++
         if ($3+0 > mxu) { mxu = $3+0; at = $1 }
         if ($4+0 > mxw) { mxw = $4+0 }
-        if ($7+0 > mxb) { mxb = $7+0 }
-        if ($10+0 > mxq) { mxq = $10+0 }
-        if (n == 1) { u0 = $10 }
-        last = $10
+        if ($6+0 > mxb) { mxb = $6+0 }
+        if ($7+0 > mxh) { mxh = $7+0 }
+        if ($12+0 > mxq) { mxq = $12+0 }
+        if (n == 1) { u0 = $10; dr0 = $8; ev0 = $9 }
+        last = $10; dr1 = $8; ev1 = $9
       }
       END {
         printf "  usage_ratio максимум = %.3f (в %s)\n", mxu, strftime("%H:%M:%S", at)
         printf "  waiting_for_room максимум = %d\n", mxw
-        printf "  busy_regions максимум = %d\n", mxb
+        printf "  busy_regions максимум = %d   held_regions максимум = %d\n", mxb, mxh
         printf "  queue_waited_total: %s → %s (выросло за прогон на %s)\n", u0, last, last - u0
         printf "  queue_wait_longest максимум = %s с\n", mxq
+        printf "  prompt-кэш за прогон: dropped %s → %s, evicted(RAM) %s → %s\n", dr0, dr1, ev0, ev1
       }' "$POOL_FILE" | sed 's/^/       /'
     note "usage_ratio близко к 1 при выросшем queue_waited_total = новые ходы ждали позиции в пуле"
   fi
@@ -889,7 +911,7 @@ print_summaries() { # $1=tsv
 # нагрузочного запроса. Нужен потому, что зависание случается в бою во время
 # работы агентов, а не по заказу. Запуск: bash scripts/diag-stall.sh --watch 3600
 sec_watch() {
-  section "7. Наблюдение ${WATCH} с без нагрузочного запроса"
+  section "7. Наблюдение ${WATCH} с: нагрузочного запроса нет, только пробы"
   # Разрывы Wi-Fi за окно наблюдения — главной цифрой. Пассивная секция считает
   # их НА НАЧАЛО загрузки; без дельты многочасовой ночной прогон показал бы ноль
   # даже если обрывы были ровно в три часа ночи.
@@ -907,7 +929,7 @@ sec_watch() {
   info "пишу сэмплер, пробы и снимки пула ${WATCH} с; Ctrl-C прерывает и печатает сводку"
   if [ -n "$MODEL" ]; then info "пробы генерации включены: модель $MODEL, ключ $KEY_SOURCE (значение не печатается)"
   else info "пробы генерации ВЫКЛЮЧЕНЫ (модель не определена) — в своде не будет колонки gen"; fi
-  sampler "$tsv" "$INTERVAL" "$PROBE_EVERY" "$WATCH" &
+  sampler "$tsv" "$INTERVAL" "$PROBE_EVERY" "$WATCH" "$GEN_EVERY" &
   local smp=$!
   trap "kill $smp 2>/dev/null" INT
   # Зомби проходит `kill -0`, поэтому мёртвый сэмплер означал бы вечное ожидание
@@ -964,7 +986,7 @@ sec_load() {
   PROBE_FAIL_DIR=$(mktemp -d "${TMPDIR:-/tmp}/diag-probe-fail.XXXXXX")
 
   # сэмплер живёт чуть дольше запроса: столл часто продолжается после его конца
-  sampler "$tsv" "$INTERVAL" "$PROBE_EVERY" $((MAX_TIME + 30)) &
+  sampler "$tsv" "$INTERVAL" "$PROBE_EVERY" $((MAX_TIME + 30)) "$GEN_EVERY" &
   local smp=$!
 
   local t0 t1

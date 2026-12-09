@@ -573,6 +573,7 @@ node-exporter, blackbox-exporter, prometheus, grafana.
 | 7.2 | Давление KV-пула: растить ли `HALOGEN_KV_POOL_POSITIONS` / `HALOGEN_CACHE_ENTRIES` | открыт с 2026-11-09; точный признак обреза (`was shortened`) = 0 → не трогаем |
 | 7.3 | Проводной uplink сервера | **закрыт 2026-11-15**: кабель подключён, стек переведён, `LAN_IP` изменён |
 | 7.4 | Стабильное имя вместо голого IP в клиентских URL | открыт с 2026-11-15 (переезд адреса потребовал правки `HALOGEN_BASE_URL` у трёх агентов) |
+| 7.5 | Лок весов в RAM (`HALOGEN_WEIGHTS_LOCK`) | открыт с 2026-12-09; признак механизма (`gpu_queues_evicted`) = 0 → не включаем; предпосылки и цена — `docs/admin-weights-lock.md` |
 
 ## 8. Соглашения
 

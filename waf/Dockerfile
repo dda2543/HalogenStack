@@ -20,7 +20,8 @@
 # пишет сама сборка). Порядок фиксации — docs/admin-waf-preflight.md §2.
 
 # --- правила CRS ---
-# Тег alpine: конкретную версию поставить после первой успешной сборки.
+# Тег alpine оставлен минорным: стадия нужна только чтобы скачать и распаковать
+# tarball, в финальный образ от неё не попадает ничего кроме файлов правил.
 FROM docker.io/library/alpine:3.20 AS crs
 # Актуальные теги: https://github.com/coreruleset/coreruleset/tags
 # Проверено 2026-12-09 на сервере: tarball этого тега скачивается, после
@@ -37,15 +38,22 @@ RUN apk add --no-cache curl ca-certificates tar && \
     echo "crs=${CRS_VERSION}" > /opt/crs-build.txt
 
 # --- бинарник Caddy с модулем Coraza ---
-# Тег -builder: конкретную версию поставить после первой успешной сборки.
-FROM docker.io/library/caddy:2-builder AS builder
-# После первой успешной сборки заменить на конкретную версию coraza-caddy.
-ARG CORAZA_CADDY_VERSION=latest
+# Версии зафиксированы 2026-12-09 по первой успешной сборке (было: `2-builder`,
+# `2` и `@latest`). `caddy:2` тогда разрешался в v2.11.9 — это показал
+# `make waf-versions`, и его же подставил xcaddy (`go get … caddy/v2@v2.11.9`).
+# Если тега `2.11.9-builder` в registry нет (проверяется ближайшей `make waf-build`),
+# вернуть этой строки `2-builder` — на результат сборки это не влияет.
+FROM docker.io/library/caddy:2.11.9-builder AS builder
+# Резолв `@latest` в той сборке — v2.6.2, видно в логе сборки:
+# `go: downloading github.com/corazawaf/coraza-caddy/v2 v2.6.2`. Рядом Go
+# скачивал и `coraza-caddy` v1.2.2 — это транзитивная зависимость, а не второй
+# подключённый модуль: в `go get` участвовал только `v2`.
+ARG CORAZA_CADDY_VERSION=v2.6.2
 RUN xcaddy build --with github.com/corazawaf/coraza-caddy/v2@${CORAZA_CADDY_VERSION} && \
-    echo "coraza-caddy-arg=${CORAZA_CADDY_VERSION}" > /coraza-build.txt
+    echo "coraza-caddy=${CORAZA_CADDY_VERSION}" > /coraza-build.txt
 
-# Тег базового образа: конкретную версию поставить после первой успешной сборки.
-FROM docker.io/library/caddy:2
+# Та же версия, что и у builder'а (см. выше).
+FROM docker.io/library/caddy:2.11.9
 COPY --from=builder /usr/bin/caddy /usr/bin/caddy
 # Базовые директивы Coraza (SecDefaultAction и пр.) лежат внутри модуля и
 # подключаются в Caddyfile как `Include @coraza.conf-recommended`.

@@ -549,9 +549,15 @@ FAIL'ами, инверсия проверок RAM-only → дисковый к�
       (`docs/admin-waf-preflight.md` §3).
       Часть проверена 2026-12-09: стадия CRS скачивает tarball `v4.4.0`,
       распаковывает и находит `rules/*.conf`; падение было на `FROM ${…}`.
+      **Сборка прошла 2026-12-09**: `caddy=v2.11.9`, `crs=v4.4.0`,
+      `coraza-caddy=v2.6.2` (резолв `@latest`), значения внесены в
+      `waf/Dockerfile`; пересборка уже с пинами — ещё не прогонялась.
 - [ ] `make waf-cert-selfsigned CERTS_DIR=./secrets/certs.local` кладёт
       `fullchain.pem` + `privkey.pem` 0600, SAN = `PUBLIC_DOMAIN`
       (`openssl x509 -noout -ext subjectAltName`), и `git status` их не видит.
+      Команда отработала 2026-12-09; SAN и `git status` отдельно не сверялись.
+      Срок по умолчанию 7 дней — если прогон продолжается позже, перевыпустить
+      (`DAYS=`), а не гадать по `curl`.
 - [ ] `make public-up CERTS_DIR=./secrets/certs.local PUBLIC_BIND_IP=10.80.0.1`
       → `make public-ps`: 6 контейнеров, `halogen-waf` Up (healthy). Именно
       `public-ps`: `make ps` перечисляет только фазу 1 (в его рецепте один

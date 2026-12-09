@@ -65,10 +65,13 @@ node-exporter, blackbox-exporter, prometheus, grafana.
   в контейнере — без `CAP_NET_BIND_SERVICE`), `waf/Dockerfile` (Caddy+Coraza+CRS,
   версии ARG — зафиксировать после первой сборки), `config/caddy/Caddyfile.waf`
   (`SecRuleEngine DetectionOnly` на первый прогон), `make waf-build/public-up/
-  cert/cert-renew`, `docs/admin-public.md`, чек-лист §E. Два решения: сертификат
-  через `certbot --standalone` (waf занимает только 443; редиректа HTTP→HTTPS
-  нет), и reverse-proxy отвечает `403` на `/v1/*` с публичным `Host` — LLM API
-  наружу не светится. Предпосылка на хосте: `net.ipv4.ip_unprivileged_port_start=0`.
+  cert/cert-renew` + `waf-versions`/`waf-validate`/`waf-cert-selfsigned` и
+  `GUARD_CERTS`, `docs/admin-public.md`. Разбивка проверки (2026-12-09): предполёт
+  **без WAN** — `docs/admin-waf-preflight.md` и чек-лист §E.1 (self-signed
+  сертификат, bind 443 на WG-адрес); наружная часть — §E.2.
+  Два решения: сертификат через `certbot --standalone` (waf занимает только 443;
+  редиректа HTTP→HTTPS нет), и reverse-proxy отвечает `403` на `/v1/*` с публичным
+  `Host` — LLM API наружу не светится.
 - Механизм auth-provider (подтверждён): reverse-proxy → forward-auth к
   auth-provider на каждый запрос; ключи в файлах хоста, перечитывание по
   сигналу/таймеру.
@@ -544,8 +547,9 @@ node-exporter, blackbox-exporter, prometheus, grafana.
    на WAN роутера закрыты, и **открыть их планируется только после VLAN и WG**
    (решение человека от 2026-10-28). Следствие: до этого `make cert` в режиме
    `certbot --standalone` (HTTP-01) не пройдёт проверку — Let's Encrypt не
-   достучится до :80, — и
-   чек-лист §E целиком непроверяем. Порядок «сначала сегментация, потом WAN,
+   достучится до :80, — и непроверяема наружная часть чек-листа (§E.2). Раздел
+   §E.1 — предполёт WAF без WAN — от закрытых портов не зависит
+   (`docs/admin-waf-preflight.md`). Порядок «сначала сегментация, потом WAN,
    потом сертификат» остаётся рабочим; DNS-01 нужен только если сертификат
    понадобится раньше WAN. Порядок — в §9 и `/notes/entrypoint.md`.
 

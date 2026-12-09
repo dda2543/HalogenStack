@@ -4,9 +4,14 @@
 сервере и разбор типичных отказов.
 
 Путь, который мы включаем: браузер → `https://ai.dda2543.ru` → `waf-firewall`
-(TLS + Coraza/CRS) → `reverse-proxy` → `web-ui`. ЛLM API с публичной стороны
+(TLS + Coraza/CRS) → `reverse-proxy` → `web-ui`. LLM API с публичной стороны
 **не** доступен: reverse-proxy отбивает `/v1/*` с публичным `Host` (403), а
 LAN-путь агентов через WAF не проходит и остаётся как был.
+
+**Публикация пока не открыта** (входящие WAN закрыты, §6.9 `CLAUDE.md`), и почти
+всё из этого дока проверяется до открытия портов — пошагово это описано в
+`docs/admin-waf-preflight.md` (self-signed сертификат, bind на WG-адрес). Здесь —
+целостная картина и отказы; там — порядок команд.
 
 ## 1. Предпосылки
 
@@ -40,9 +45,14 @@ LAN-путь агентов через WAF не проходит и остаёт
 
 ```bash
 make waf-build          # Caddy + Coraza + CRS (образ halogen-waf:local)
+make waf-versions       # что реально собрано: caddy, CRS, coraza-caddy, id образа
 make cert CERT_EMAIL=admin@example.org   # Let's Encrypt → ./secrets/certs
 make public-up          # фаза 1 + waf-firewall
 ```
+
+`make public-up` не поднимет waf без читаемого сертификата — `GUARD_CERTS` в
+`Makefile` падает с внятным сообщением (боевой путь — `make cert`, предполётный
+без WAN — `make waf-cert-selfsigned`, см. `docs/admin-waf-preflight.md`).
 
 `make cert` вызывает certbot с `--deploy-hook`, который копирует
 `fullchain.pem`/`privkey.pem` в `CERTS_DIR` и назначает их владельцем
@@ -50,13 +60,16 @@ make public-up          # фаза 1 + waf-firewall
 podman: uid 0 внутри контейнера = uid администратора снаружи, поэтому файлов
 `0600` хватает — без `chown` в контейнере и без флага монтирования `U`.
 
-Проверка после запуска:
+Проверка после запуска (`$W` — тот адрес, на который опубликован 443: адрес из
+`PUBLIC_BIND_IP`; при пустом — `127.0.0.1` работает, потому что слушатель на
+`0.0.0.0`):
 
 ```bash
-podman exec halogen-waf caddy validate --config /etc/caddy/Caddyfile
-curl -v --resolve ai.dda2543.ru:443:127.0.0.1 https://ai.dda2543.ru/healthz
-curl -v --resolve ai.dda2543.ru:443:127.0.0.1 https://ai.dda2543.ru/v1/models
-#   ожидаем 403 — LLM API снаружи закрыт
+make waf-validate     # = podman exec halogen-waf caddy validate --config /etc/caddy/Caddyfile
+W=10.80.0.1
+curl -k -v --resolve ai.dda2543.ru:443:$W https://ai.dda2543.ru/healthz
+curl -k -v --resolve ai.dda2543.ru:443:$W https://ai.dda2543.ru/v1/models
+#   ожидаем 403 — LLM API и версия движка снаружи закрыты
 ```
 
 ## 3. Продление сертификата
@@ -99,16 +112,24 @@ make up            # вернуться к фазе 1 (без waf)
 ## 6. Что в каркасе ещё не проверено
 
 Каркас писался без доступа к podman/интернету, поэтому первый прогон на сервере
-обязателен (чек-лист, §E). Известные точки риска:
+обязателен (чек-лист §E.1, порядок — `docs/admin-waf-preflight.md`). Известные
+точки риска — и то, чем каждая вскрывается:
 
 - **Сборка образа:** версии `CORAZA_CADDY_VERSION` (сейчас `latest`) и
-  `CRS_VERSION` (сейчас `v4.4.0`) в `waf/Dockerfile` не проверены — после
-  успешной сборки зафиксировать конкретные.
+  `CRS_VERSION` (сейчас `v4.4.0`) в `waf/Dockerfile` не проверены. Фиксация —
+  четыре ARG и `make waf-versions`; процедура в preflight §3.
 - **Синтаксис `seclang`/`coraza`** в Caddyfile — по документации модуля, не
-  проверен `caddy validate`.
-- **SELinux**: `Include /etc/coraza/rules/*.conf` читается из образа (метка
-  контейнера), но audit-лог Coraza писать некуда при `read_only` — если
-  понадобится audit-файл, добавлять tmpfs/том.
+  проверен `caddy validate`. Вскрывается `make waf-validate`.
+- **Резолв `.data`-файлов CRS.** Правила с `@pmf` лежат не в том layout, что у
+  tarball (у нас `/etc/coraza/rules`, у апстрима `/opt/crs/rules`); если Coraza
+  сообщит о недоступном `.data`, лечится копированием в тарбольный путь, а не
+  правкой правил. То же — проверка `make waf-validate`.
+- **Куда Coraza пишет срабатывания.** При `read_only` rootfs audit-лог в файл
+  писать некуда, поэтому разбор ложных срабатываний опирается на stderr
+  контейнера (`make public-logs | grep -i coraza`). Если там пусто — включать
+  `SecAuditLog` и сразу в tmpfs (строки закомментированы в `Caddyfile.waf`).
+  Про SELinux здесь говорить нечего: на сервере его нет (§5 `CLAUDE.md`), метки
+  не играют роли.
 - **HTTP→HTTPS редиректа нет**: waf слушает только 443. Если нужен редирект с
   :80, придётся переводить certbot на webroot и решать «курицу и яйцо» первого
   выпуска (сертификата ещё нет, а Caddy с TLS уже не стартует).

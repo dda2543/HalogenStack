@@ -332,24 +332,64 @@ whitelist-list: ## активные записи whitelist
 	@grep -v '^#' $(WHITELIST) | grep . || echo "(пусто — наружу нельзя никуда)"
 
 # --- Фаза 2: публичный вход WebUI (waf-firewall, TLS) ---
-# Подробности: docs/admin-public.md
+# Подробности: docs/admin-public.md; предполётная проверка при закрытых WAN —
+# docs/admin-waf-preflight.md (self-signed сертификат, bind на WG-адрес).
 
 PUBLIC_COMPOSE := -f compose.yaml -f compose.public.yaml
 PUBLIC_DOMAIN  ?= ai.dda2543.ru
 CERTS_DIR      ?= ./secrets/certs
+# Имя образа — то же, что `image:` у waf-firewall в compose.public.yaml.
+# Переменная, а не литерал в рецептах: харнесс make-dash-check.sh ищет
+# bashism по слову `local`, и тег `halogen-waf:local` попадался ему как builtin.
+WAF_IMAGE      := halogen-waf:local
 
-.PHONY: waf-build public-up public-down public-logs cert cert-renew
+# Caddy не поднимается без сертификата, а ошибка невнятная (контейнер в restart,
+# причина — в логе). Guard проверяет читаемость обоих файлов до интерполяции —
+# по образцу GUARD_LAN_IP.
+#
+# Про значение: make НЕ читает .env, поэтому $(CERTS_DIR) здесь = значение из
+# командной строки либо дефолт выше, а podman-compose для интерполяции compose-
+# файлов читает .env и окружение (окружение сильнее). Отсюда ловушка: правка
+# CERTS_DIR в .env меняет откуда сертификат берёт контейнер, но НЕ меняет куда
+# его кладёт `make cert`. Расхождение лечится передачей в командной строке
+# (`make public-up CERTS_DIR=...`), а не правкой .env — так работает и предполётный
+# прогон без WAN: docs/admin-waf-preflight.md.
+GUARD_CERTS = d="$(CERTS_DIR)"; for f in fullchain.pem privkey.pem; do if [ ! -r "$$d/$$f" ]; then echo "нет $$d/$$f — Caddy не стартует (боевой: make cert; предполётная проверка без WAN: make waf-cert-selfsigned)"; exit 1; fi; done
+
+.PHONY: waf-build waf-versions waf-validate waf-cert-selfsigned public-up public-down public-ps public-logs cert cert-renew
 
 waf-build: ## собрать образ waf-firewall (Caddy + Coraza + CRS; нужен интернет)
 	$(COMPOSE) $(PUBLIC_COMPOSE) build waf-firewall
 
+waf-versions: ## что реально собрано в образе waf (caddy, CRS, coraza-caddy, id образа)
+	@$(PODMAN) run --rm --entrypoint sh $(WAF_IMAGE) -c 'cat /etc/coraza/BUILD.txt'
+	@$(PODMAN) images --format 'image={{.Repository}}:{{.Tag}} id={{.ID}} created={{.Created}}' $(WAF_IMAGE)
+
+waf-validate: ## caddy validate внутри waf: синтаксис + seclang + CRS + читаемость сертификата
+	$(PODMAN) exec halogen-waf caddy validate --config /etc/caddy/Caddyfile
+
+# Только для предполётной проверки при закрытых WAN-портах (§6.9 CLAUDE.md):
+# HTTP-01 недоступен, а TLS-путь проверить надо. Боевой сертификат — make cert.
+waf-cert-selfsigned: ## make waf-cert-selfsigned [DAYS=7] [FORCE=1] — self-signed cert, НЕ для боя
+	@test -n "$(FORCE)" || { [ -e $(CERTS_DIR)/privkey.pem ] && { echo "уже есть $(CERTS_DIR)/privkey.pem — не перезаписываю (FORCE=1 если это ваш файл)"; exit 1; } || true; }
+	@mkdir -p $(CERTS_DIR) && chmod 700 $(CERTS_DIR)
+	@openssl req -x509 -newkey rsa:2048 -nodes -days $(or $(DAYS),7) \
+	  -keyout $(CERTS_DIR)/privkey.pem -out $(CERTS_DIR)/fullchain.pem \
+	  -subj "/CN=$(PUBLIC_DOMAIN)" -addext "subjectAltName=DNS:$(PUBLIC_DOMAIN)" 2>/dev/null
+	@chmod 600 $(CERTS_DIR)/privkey.pem $(CERTS_DIR)/fullchain.pem
+	@echo "self-signed для $(PUBLIC_DOMAIN) в $(CERTS_DIR) — только проверка без WAN, см. docs/admin-waf-preflight.md"
+
 public-up: ## фаза 1 + waf-firewall (публичный вход)
 	@$(GUARD_LAN_IP)
 	@$(GUARD_CACHE_DIR)
+	@$(GUARD_CERTS)
 	$(COMPOSE) $(PUBLIC_COMPOSE) up -d --build
 
 public-down: ## снять всё вместе с фазой 2
 	$(COMPOSE) $(PUBLIC_COMPOSE) down
+
+public-ps: ## статус контейнеров вместе с фазой 2 (`ps` показывает только фазу 1)
+	$(COMPOSE) $(PUBLIC_COMPOSE) ps
 
 public-logs: ## логи waf-firewall
 	$(PODMAN) logs --tail=100 -f halogen-waf
@@ -357,6 +397,7 @@ public-logs: ## логи waf-firewall
 cert: ## make cert CERT_EMAIL=admin@... — выпуск сертификата (нужен DNS и свободный :80)
 	@test -n "$(CERT_EMAIL)" || { echo "использование: make cert CERT_EMAIL=admin@$(PUBLIC_DOMAIN)"; exit 1; }
 	@echo "Требования: DNS $(PUBLIC_DOMAIN) → IP сервера; порт 80 на хосте свободен (waf слушает 443)."
+	@echo "Сертификат поедет в $(abspath $(CERTS_DIR)); контейнер читает CERTS_DIR из .env/окружения — сверьте (см. комментарий у GUARD_CERTS)."
 	sudo certbot certonly --standalone --agree-tos -m $(CERT_EMAIL) -d $(PUBLIC_DOMAIN) \
 	  --deploy-hook 'sh $(CURDIR)/scripts/cert-deploy.sh $(abspath $(CERTS_DIR)) $(shell id -un)'
 

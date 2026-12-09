@@ -530,47 +530,71 @@ FAIL'ами, инверсия проверок RAM-only → дисковый к�
 
 ## E. Фаза 2 — публичный вход (только после зелёных A–C)
 
-Предпосылки и разбор отказов: `docs/admin-public.md`. В `.env` заданы
-`PUBLIC_DOMAIN` и `CERTS_DIR`.
+Раздел поделён 2026-12-09: почти всё в E закрывается **до** открытия входящих
+портов WAN (§6.9 `CLAUDE.md`), и ждать этого не нужно. Порядок прогонов и разбор
+отказов — `docs/admin-waf-preflight.md`, проза фазы 2 — `docs/admin-public.md`.
+В `.env` задан `PUBLIC_DOMAIN`; `CERTS_DIR` и `PUBLIC_BIND_IP` на время
+предполётной проверки передаются **в командной строке `make`**, а не правкой
+`.env` (почему — `docs/admin-waf-preflight.md` §1).
+
+### E.1 Предполётная проверка без WAN (self-signed, bind на WG-адрес)
 
 - [ ] `sysctl net.ipv4.ip_unprivileged_port_start` = 0 (иначе публикация 443 в
       rootless podman не поднимется).
 - [ ] `make waf-build` собирает образ; **записать фактические версии**
-      `coraza-caddy` и CRS и зафиксировать их в `waf/Dockerfile` (ARG) —
-      сейчас там `latest` и `v4.4.0`, не проверены.
-- [ ] `make cert CERT_EMAIL=...` выпускает сертификат; в `${CERTS_DIR}` лежат
-      `fullchain.pem` + `privkey.pem` 0600, владелец — администратор хоста
-      (не root!), и `git status` их не видит (`.gitignore`).
-- [ ] `make public-up` → `make ps`: 6 контейнеров, `halogen-waf` Up (healthy).
-- [ ] `podman exec halogen-waf caddy validate --config /etc/caddy/Caddyfile` — OK.
-- [ ] снаружи основной smoke: `curl -s -o /dev/null -w '%{http_code}\n' https://ai.dda2543.ru/` → 200
-      (логин Open WebUI по HTTPS, сертификат валиден).
-- [ ] LLM API снаружи закрыт: `https://ai.dda2543.ru/v1/models` — даже с
-      валидным ключом → **403**, а не 200/401.
-- [ ] `/healthz` наружу закрыт (решение от 2026-10-28; реализовано в
-      `config/caddy/Caddyfile` — матчер `@public_halogen` добавляет `/healthz`
-      к публичному `Host`):
-      `curl -s -o /dev/null -w '%{http_code}\n' https://ai.dda2543.ru/healthz` →
-      **403**, а с LAN-пути по-прежнему 200
-      (`curl -s http://LAN_IP:8731/healthz`).
-      Часть на LAN-порту **проверена 2026-10-28** (см. §0): с `-H 'Host:
-      ai.dda2543.ru'` → 403, без заголовка → 200. Осталось повторить сквозь WAF
-      снаружи, когда откроются WAN-порты.
-- [ ] `PUBLIC_BIND_IP` из `.env` (если задан) действительно в bind:
-      `ss -ltnp | grep ':443\b'` — адрес из `.env`, а не `0.0.0.0`; и с устройства
-      LAN `curl -k -s -o /dev/null -w '%{http_code}\n' https://<адрес-хоста>/` →
-      соединение отклонено (публичный вход обходным путём из LAN недоступен).
-- [ ] HTTP снаружи не обслуживается: `curl -sv http://ai.dda2543.ru/ 2>&1 | tail -3`
-      → соединение отклонено (редиректа на HTTPS в каркасе нет, осознанно).
-- [ ] LAN-путь не пострадал: `http://LAN_IP:8731/v1/models` с ключом → 200.
-- [ ] SSE сквозь WAF: чат в WebUI через `https://ai.dda2543.ru` отвечает
-      стримингом (чанки постепенно, не пачкой).
+      (`make waf-versions` + `grep -i coraza-caddy` по логу сборки) и зафиксировать
+      их в `waf/Dockerfile` (четыре ARG) — сейчас там `latest` и непроверенный
+      `v4.4.0`; после фиксации пересобрать.
+- [ ] `make waf-cert-selfsigned CERTS_DIR=./secrets/certs.local` кладёт
+      `fullchain.pem` + `privkey.pem` 0600, SAN = `PUBLIC_DOMAIN`
+      (`openssl x509 -noout -ext subjectAltName`), и `git status` их не видит.
+- [ ] `make public-up CERTS_DIR=./secrets/certs.local PUBLIC_BIND_IP=10.80.0.1`
+      → `make public-ps`: 6 контейнеров, `halogen-waf` Up (healthy). Именно
+      `public-ps`: `make ps` перечисляет только фазу 1 (в его рецепте один
+      `compose.yaml`), и waf там не виден даже когда работает.
+- [ ] `make waf-validate` — OK. Это одна проверка покрывает синтаксис Caddyfile,
+      seclang-блок с включением CRS и читаемость сертификата (`caddy validate`
+      грузит и провижинит конфиг целиком).
+- [ ] bind ровно заданный: `ss -ltnp | grep ':443\b'` → `10.80.0.1:443`, а не
+      `0.0.0.0:443`.
 - [ ] waf не имеет выхода наружу: `podman exec halogen-waf cat /proc/net/route`
       — маршрута по умолчанию нет (сеть `public` — internal).
+- [ ] web-ui сквозь WAF: `curl -k -s -o /dev/null -w '%{http_code}\n' --resolve
+      ai.dda2543.ru:443:10.80.0.1 https://ai.dda2543.ru/` → 200.
+- [ ] LLM API сквозь WAF закрыт: тот же `--resolve`, `/v1/models` — даже с
+      валидным ключом → **403**, а не 200/401.
+- [ ] `/healthz` сквозь WAF → **403** (решение от 2026-10-28; матчер
+      `@public_halogen` в `config/caddy/Caddyfile`), а с LAN-пути по-прежнему 200
+      (`curl -s http://LAN_IP:8731/healthz`).
+      Часть на LAN-порту **проверена 2026-10-28** (см. §0): с `-H 'Host:
+      ai.dda2543.ru'` → 403, без заголовка → 200.
+- [ ] HTTP не обслуживается: `curl -sv --resolve ai.dda2543.ru:80:10.80.0.1 http://ai.dda2543.ru/ 2>&1 | tail -3`
+      → соединение отклонено (редиректа на HTTPS в каркасе нет, осознанно).
+- [ ] LAN-путь не пострадал: `http://LAN_IP:8731/v1/models` с ключом → 200.
+- [ ] SSE сквозь WAF: чат в WebUI через `https://ai.dda2543.ru` (запись в hosts
+      на WG-пире) отвечает стримингом — чанки постепенно, не пачкой.
 - [ ] Ложные срабатывания CRS разобраны
-      (`podman logs --since 1h halogen-waf 2>&1 | grep -i coraza`),
-      `SecRuleEngine` переключён `DetectionOnly` → `On`, WebUI продолжает
-      работать (вход, чат, загрузка файла).
+      (`podman logs --since 1h halogen-waf 2>&1 | grep -i coraza`) на сценариях
+      «вход + чат + загрузка файла», `SecRuleEngine` переключён `DetectionOnly` →
+      `On`, WebUI продолжает работать (вход, чат, загрузка файла).
+- [ ] откат проверен: `make public-down` + `make up` возвращают фазу 1, self-signed
+      каталог удалён, 443 свободен.
+
+### E.2 Только с открытым WAN
+
+- [ ] `make cert CERT_EMAIL=...` выпускает сертификат (HTTP-01: Let's Encrypt
+      должен достучаться до :80); в `CERTS_DIR` по умолчанию лежат
+      `fullchain.pem` + `privkey.pem` 0600, владелец — администратор хоста
+      (не root!), и `git status` их не видит (`.gitignore`).
+- [ ] `PUBLIC_BIND_IP` — адрес WAN/VLAN-интерфейса, и он действительно в bind:
+      `ss -ltnp | grep ':443\b'`; с устройства LAN
+      `curl -k -s -o /dev/null -w '%{http_code}\n' https://<адрес-хоста>/` →
+      соединение отклонено (публичный вход обходным путём из LAN недоступен).
+- [ ] снаружи основной smoke: `curl -s -o /dev/null -w '%{http_code}\n' https://ai.dda2543.ru/` → 200
+      (логин Open WebUI по HTTPS, сертификат валиден, без `-k`).
+- [ ] LLM API снаружи закрыт: `https://ai.dda2543.ru/v1/models` — даже с
+      валидным ключом → **403**, а не 200/401.
+- [ ] `/healthz` снаружи → **403** (то же, что в E.1, но с настоящим DNS-резолвом).
 - [ ] `make cert-renew` продлевает и перезапускает waf (`curl -v` показывает
       новый срок действия сертификата).
 

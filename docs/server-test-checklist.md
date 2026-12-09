@@ -543,8 +543,12 @@ FAIL'ами, инверсия проверок RAM-only → дисковый к�
       rootless podman не поднимется).
 - [ ] `make waf-build` собирает образ; **записать фактические версии**
       (`make waf-versions` + `grep -i coraza-caddy` по логу сборки) и зафиксировать
-      их в `waf/Dockerfile` (четыре ARG) — сейчас там `latest` и непроверенный
-      `v4.4.0`; после фиксации пересобрать.
+      их в `waf/Dockerfile`: литералы в трёх `FROM` и два ARG (`CRS_VERSION`,
+      `CORAZA_CADDY_VERSION`, сейчас `latest`); после фиксации пересобрать.
+      `FROM` обязан оставаться литералом — podman-compose ломает `FROM ${VAR}`
+      (`docs/admin-waf-preflight.md` §3).
+      Часть проверена 2026-12-09: стадия CRS скачивает tarball `v4.4.0`,
+      распаковывает и находит `rules/*.conf`; падение было на `FROM ${…}`.
 - [ ] `make waf-cert-selfsigned CERTS_DIR=./secrets/certs.local` кладёт
       `fullchain.pem` + `privkey.pem` 0600, SAN = `PUBLIC_DOMAIN`
       (`openssl x509 -noout -ext subjectAltName`), и `git status` их не видит.

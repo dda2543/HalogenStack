@@ -35,6 +35,10 @@ CRS, маршрутизация, запрет LLM API с публичного `H
 файлов CRS из `/etc/coraza/rules`; куда Coraza пишет срабатывания при
 `read_only` rootfs. Перечислены они и в комментарии самого `Caddyfile.waf`.
 
+Уже проверено на сервере 2026-12-09 (первая попытка `make waf-build`): стадия CRS
+— скачивание tarball `v4.4.0`, распаковка и наличие `rules/*.conf`. Сборка тогда
+встала раньше стадии Caddy на ловушке `FROM ${VAR}`, она разобрана в §3.
+
 ## 1. Как передавать `CERTS_DIR` и `PUBLIC_BIND_IP`
 
 **Не через `.env`.** Причина — разное поведение двух потребителей одного имени:
@@ -83,11 +87,11 @@ grep -i 'coraza-caddy' /tmp/waf-build.log | head
 фиксируют по тегу upstream — `latest` в ARG означает «то, что было последним на
 момент сборки», и без записи в Dockerfile это невоспроизводимо.
 
-Что зафиксировать после успешной сборки — четыре ARG в `waf/Dockerfile`
-(`ALPINE_IMAGE`, `CRS_VERSION`, `CADDY_BUILDER_IMAGE`/`CADDY_IMAGE`,
-`CORAZA_CADDY_VERSION`): сейчас там `latest` и непроверенный `v4.4.0`. Пин по
-тегам, не по digest: digest пинит только один `FROM`, а источников здесь три
-(tarball CRS, Go-модуль, базовый образ), так что один digest иллюзию
+Что зафиксировать после успешной сборки: **литералы в трёх `FROM`**
+(`alpine:3.20`, `caddy:2-builder`, `caddy:2`) и **два ARG** — `CRS_VERSION`
+(сейчас `v4.4.0`) и `CORAZA_CADDY_VERSION` (сейчас `latest`). Пин по digest
+сознательно не используется: digest пинит один `FROM`, а источников версии тут
+три (tarball CRS, Go-модуль, базовый образ), и один digest иллюзию
 воспроизводимости не даёт. После фиксации — пересобрать и убедиться, что сборка
 проходит с проставленными значениями:
 
@@ -95,9 +99,24 @@ grep -i 'coraza-caddy' /tmp/waf-build.log | head
 make waf-build 2>&1 | tail -5
 ```
 
-Если `xcaddy` падает на загрузке модуля — это точка №1 из непроверенного:
-версию `CORAZA_CADDY_VERSION` надо взять существующий тег
-(`…/releases` в `corazawaf/coraza-caddy`), а не `latest`.
+Если `xcaddy` падает на загрузке модуля — версию `CORAZA_CADDY_VERSION` надо
+взять существующий тег (`…/releases` в `corazawaf/coraza-caddy`), а не `latest`:
+`latest` в `xcaddy build --with …@latest` нигде не проверялся.
+
+**Ловушка `FROM ${VAR}` (замерено 2026-12-09, первая же попытка сборки).**
+podman-compose разбирает `Dockerfile` собственным парсером и подставляет в
+строки `FROM` только ARG, объявленные **до первого** `FROM`. `FROM
+${CADDY_BUILDER_IMAGE}` со stage-scoped ARG он превращает в строку без `FROM`, и
+сборка падает так:
+
+```
+Error: determining starting point for build: no FROM statement found
+```
+
+При этом строки `STEP N/M` в логе показывают **исправленный** Dockerfile, а не
+файл с диска — по ним и видно подстановку. Поэтому `FROM` здесь всегда литералы,
+а ARG живут внутри стадий. Правка «проверить, что `FROM` без `${`» — единственная
+защита; статической проверки на это нет.
 
 ## 4. Сертификат: self-signed, в отдельный каталог
 

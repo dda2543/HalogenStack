@@ -63,7 +63,8 @@ node-exporter, blackbox-exporter, prometheus, grafana.
 - Каркас фазы 2 (создан 2026-10-26, **на сервере не проверялся**):
   `compose.public.yaml` (waf-firewall в сети `public`, порт хоста `443`→`8443`
   в контейнере — без `CAP_NET_BIND_SERVICE`), `waf/Dockerfile` (Caddy+Coraza+CRS,
-  версии ARG — зафиксировать после первой сборки), `config/caddy/Caddyfile.waf`
+  версии — зафиксировать после первой сборки; `FROM` обязан быть литералом,
+  podman-compose ломает `FROM ${VAR}`), `config/caddy/Caddyfile.waf`
   (`SecRuleEngine DetectionOnly` на первый прогон), `make waf-build/public-up/
   cert/cert-renew` + `waf-versions`/`waf-validate`/`waf-cert-selfsigned` и
   `GUARD_CERTS`, `docs/admin-public.md`. Разбивка проверки (2026-12-09): предполёт

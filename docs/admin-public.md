@@ -115,9 +115,12 @@ make up            # вернуться к фазе 1 (без waf)
 обязателен (чек-лист §E.1, порядок — `docs/admin-waf-preflight.md`). Известные
 точки риска — и то, чем каждая вскрывается:
 
-- **Сборка образа:** версии `CORAZA_CADDY_VERSION` (сейчас `latest`) и
-  `CRS_VERSION` (сейчас `v4.4.0`) в `waf/Dockerfile` не проверены. Фиксация —
-  четыре ARG и `make waf-versions`; процедура в preflight §3.
+- **Сборка образа.** Стадия CRS проверена 2026-12-09 на сервере: tarball
+  `v4.4.0` скачивается, распаковывается, `rules/*.conf` на месте. Не проверено:
+  `xcaddy build --with …coraza-caddy/v2@latest` (сборка до этой стадии ещё не
+  доходила) и фиксация версий — три литерала `FROM` плюс два ARG, процедура в
+  preflight §3. Там же описана ловушка `FROM ${VAR}`: podman-compose ломает
+  многостадийный Dockerfile с параметризованным `FROM`.
 - **Синтаксис `seclang`/`coraza`** в Caddyfile — по документации модуля, не
   проверен `caddy validate`. Вскрывается `make waf-validate`.
 - **Резолв `.data`-файлов CRS.** Правила с `@pmf` лежат не в том layout, что у

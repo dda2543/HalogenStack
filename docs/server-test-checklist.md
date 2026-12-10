@@ -559,17 +559,19 @@ FAIL'ами, инверсия проверок RAM-only → дисковый к�
 
 - [ ] `sysctl net.ipv4.ip_unprivileged_port_start` = 0 (иначе публикация 443 в
       rootless podman не поднимется).
-- [ ] `make waf-build` собирает образ; **записать фактические версии**
-      (`make waf-versions` + `grep -i coraza-caddy` по логу сборки) и зафиксировать
-      их в `waf/Dockerfile`: литералы в трёх `FROM` и два ARG (`CRS_VERSION`,
-      `CORAZA_CADDY_VERSION`, сейчас `latest`); после фиксации пересобрать.
-      `FROM` обязан оставаться литералом — podman-compose ломает `FROM ${VAR}`
-      (`docs/admin-waf-preflight.md` §3).
-      Часть проверена 2026-12-09: стадия CRS скачивает tarball `v4.4.0`,
-      распаковывает и находит `rules/*.conf`; падение было на `FROM ${…}`.
-      **Сборка прошла 2026-12-09**: `caddy=v2.11.9`, `crs=v4.4.0`,
-      `coraza-caddy=v2.6.2` (резолв `@latest`), значения внесены в
-      `waf/Dockerfile`; пересборка уже с пинами — ещё не прогонялась.
+- [ ] `make waf-build` собирает образ; фактические версии печатает
+      `make waf-versions` — они берутся из `/etc/coraza/BUILD.txt`, который
+      сборка пишет из go build info самого бинарника (в нём же версия
+      встроенного CRS). В `waf/Dockerfile` пинятся только **литералы двух `FROM`**
+      и `CORAZA_CADDY_VERSION`; отдельной стадии CRS больше нет — правила
+      вкомпилированы в модуль (`docs/admin-waf-preflight.md` §3). `FROM` обязан
+      оставаться литералом — podman-compose ломает `FROM ${VAR}`.
+      Проверено 2026-12-10: сборка с пинами проходит, `caddy=v2.11.9`,
+      `coraza-caddy=v2.6.2`, встроенный CRS = `coraza-coreruleset/v4 v4.25.0`.
+      Рядом в тот же прогон снят дефект, из-за которого контейнер не запускался
+      вовсе: бинарник из `xcaddy` приходит с `cap_net_bind_service=ep`, а
+      `cap_drop: [ALL]` делает его exec EPERM — лечится переливкой содержимого в
+      cap-free файл базового образа (там же, §3 и комментарий в Dockerfile).
 - [ ] `make waf-cert-selfsigned CERTS_DIR=./secrets/certs.local` кладёт
       `fullchain.pem` + `privkey.pem` 0600, SAN = `PUBLIC_DOMAIN`
       (`openssl x509 -noout -ext subjectAltName`), и `git status` их не видит.
@@ -602,7 +604,9 @@ FAIL'ами, инверсия проверок RAM-only → дисковый к�
 - [ ] SSE сквозь WAF: чат в WebUI через `https://ai.dda2543.ru` (запись в hosts
       на WG-пире) отвечает стримингом — чанки постепенно, не пачкой.
 - [ ] Ложные срабатывания CRS разобраны
-      (`podman logs --since 1h halogen-waf 2>&1 | grep -i coraza`) на сценариях
+      (`podman logs --since 1h halogen-waf 2>&1 | grep -iE 'waf|coraza'`; греп по
+      `waf` — логгер модуля называется `http.handlers.waf`, по `coraza` было бы
+      пусто и при исправном логгере) на сценариях
       «вход + чат + загрузка файла», `SecRuleEngine` переключён `DetectionOnly` →
       `On`, WebUI продолжает работать (вход, чат, загрузка файла).
 - [ ] откат проверен: `make public-down` + `make up` возвращают фазу 1, self-signed

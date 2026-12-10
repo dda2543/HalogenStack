@@ -60,16 +60,21 @@ node-exporter, blackbox-exporter, prometheus, grafana.
   есть** (→ публичный IP сервера); не хватает открытых входящих портов на роутере —
   §6.9.
 - Scope WAF — только публичный путь WebUI (LAN-путь агентов без WAF).
-- Каркас фазы 2 (создан 2026-10-26, **на сервере не проверялся**):
-  `compose.public.yaml` (waf-firewall в сети `public`, порт хоста `443`→`8443`
-  в контейнере — без `CAP_NET_BIND_SERVICE`), `waf/Dockerfile` (Caddy+Coraza+CRS,
-  версии — зафиксировать после первой сборки; `FROM` обязан быть литералом,
-  podman-compose ломает `FROM ${VAR}`), `config/caddy/Caddyfile.waf`
-  (`SecRuleEngine DetectionOnly` на первый прогон), `make waf-build/public-up/
-  cert/cert-renew` + `waf-versions`/`waf-validate`/`waf-cert-selfsigned` и
-  `GUARD_CERTS`, `docs/admin-public.md`. Разбивка проверки (2026-12-09): предполёт
-  **без WAN** — `docs/admin-waf-preflight.md` и чек-лист §E.1 (self-signed
-  сертификат, bind 443 на WG-адрес); наружная часть — §E.2.
+- Каркас фазы 2 (создан 2026-10-26; образ и Caddyfile проверены на сервере
+  2026-12-10, живой контейнер — ещё нет): `compose.public.yaml` (waf в сети
+  `public`, порт хоста `443`→`8443` в контейнере — без `CAP_NET_BIND_SERVICE`;
+  публикация 443 требует на хосте `net.ipv4.ip_unprivileged_port_start=443`,
+  с 2026-12-10 закреплено в `/etc/sysctl.d/99-halogen-waf.conf`),
+  `waf/Dockerfile` (Caddy + coraza-caddy v2.6.2; CRS вкомпилирована в модуль,
+  отдельной стадии нет, версия читается из бинарника в `BUILD.txt`; бинарник
+  переливается в cap-free файл базового образа — `cap_drop: ALL` иначе даёт
+  EPERM на exec; `FROM` обязан быть литералом, podman-compose ломает
+  `FROM ${VAR}`), `config/caddy/Caddyfile.waf` (синтаксис v2: `coraza_waf` +
+  `directives` + `order coraza_waf first`, внутри `directives` backtick'и
+  невозможны; `SecRuleEngine DetectionOnly` на первый прогон), цели `make
+  waf-*`/`public-*`/`cert*` и `GUARD_CERTS`, `docs/admin-public.md`. Разбивка
+  проверки (2026-12-09): предполёт **без WAN** — `docs/admin-waf-preflight.md` и
+  чек-лист §E.1 (self-signed, bind 443 на WG-адрес); наружная часть — §E.2.
   Два решения: сертификат через `certbot --standalone` (waf занимает только 443;
   редиректа HTTP→HTTPS нет), и reverse-proxy отвечает `403` на `/v1/*` с публичным
   `Host` — LLM API наружу не светится.

@@ -321,12 +321,18 @@ key-list: ## имена ключей (без значений)
 # whitelist-rm пишет в ту же ноду (`cat > file`, а не `mv`): whitelist.txt
 # примонтирован в контейнер как отдельный файл, и замена ноды оставила бы
 # squid работать со старым списком — отозванный домен остался бы разрешённым.
+# Последний шаг каждого target'а читает файл ВНУТРИ контейнера: bind-mount одного
+# файла привязан к ноде, а не к пути, и после замены файла на хосте (git checkout,
+# mv, редактор) squid продолжает видеть старый список. На сервере это подтверждено
+# 2026-12-10: на хосте домен есть, в контейнере его нет. Лечится
+# `podman restart halogen-egress-proxy` (squid stateless).
 
 whitelist-add: ## make whitelist-add DOMAIN=php.net
 	@test -n "$(DOMAIN)" || { echo "использование: make whitelist-add DOMAIN=php.net"; exit 1; }
 	@grep -v '^[[:space:]]*#' $(WHITELIST) 2>/dev/null | grep -qxF '.$(DOMAIN)' || echo '.$(DOMAIN)' >> $(WHITELIST)
 	@if ! grep -v '^[[:space:]]*#' $(WHITELIST) | grep -qxF '.$(DOMAIN)'; then echo "не записано: .$(DOMAIN)"; exit 1; fi
 	@$(PODMAN) exec halogen-egress-proxy squid -k reconfigure
+	@if ! $(PODMAN) exec halogen-egress-proxy grep -qxF '.$(DOMAIN)' /etc/squid/whitelist.txt; then echo "squid не видит .$(DOMAIN): файл в контейнере отличается от хостового — podman restart halogen-egress-proxy"; exit 1; fi
 	@echo "Разрешён домен '.$(DOMAIN)' (и поддомены)"
 
 whitelist-rm: ## make whitelist-rm DOMAIN=php.net
@@ -334,6 +340,7 @@ whitelist-rm: ## make whitelist-rm DOMAIN=php.net
 	@grep -v '^\.$(DOMAIN)$$' $(WHITELIST) > $(WHITELIST).tmp && cat $(WHITELIST).tmp > $(WHITELIST) && rm -f $(WHITELIST).tmp
 	@if grep -v '^[[:space:]]*#' $(WHITELIST) | grep -qxF '.$(DOMAIN)'; then echo "не убрано: .$(DOMAIN)"; exit 1; fi
 	@$(PODMAN) exec halogen-egress-proxy squid -k reconfigure
+	@if $(PODMAN) exec halogen-egress-proxy grep -qxF '.$(DOMAIN)' /etc/squid/whitelist.txt; then echo "squid по-прежнему видит .$(DOMAIN): файл в контейнере отличается от хостового — podman restart halogen-egress-proxy"; exit 1; fi
 	@echo "Домен '.$(DOMAIN)' убран из whitelist"
 
 whitelist-list: ## активные записи whitelist

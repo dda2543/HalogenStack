@@ -315,16 +315,24 @@ key-list: ## имена ключей (без значений)
 	@grep -v '^#' $(KEYS) 2>/dev/null | cut -d: -f1 | grep . || echo "(пусто)"
 
 # --- Whitelist сайтов для web-ui (make редактирует файл + squid reconfigure) ---
+# Guard'ы сравнивают ТОЛЬКО незакомментированные строки: в config/squid/whitelist.txt
+# есть пример «# .php.net», и прежний `grep -qF` находил `.php.net` внутри него —
+# add молча ничего не добавлял, но печатал «Разрешён домен» (случай 2026-12-10).
+# whitelist-rm пишет в ту же ноду (`cat > file`, а не `mv`): whitelist.txt
+# примонтирован в контейнер как отдельный файл, и замена ноды оставила бы
+# squid работать со старым списком — отозванный домен остался бы разрешённым.
 
 whitelist-add: ## make whitelist-add DOMAIN=php.net
 	@test -n "$(DOMAIN)" || { echo "использование: make whitelist-add DOMAIN=php.net"; exit 1; }
-	@grep -qF '.$(DOMAIN)' $(WHITELIST) 2>/dev/null || echo '.$(DOMAIN)' >> $(WHITELIST)
+	@grep -v '^[[:space:]]*#' $(WHITELIST) 2>/dev/null | grep -qxF '.$(DOMAIN)' || echo '.$(DOMAIN)' >> $(WHITELIST)
+	@if ! grep -v '^[[:space:]]*#' $(WHITELIST) | grep -qxF '.$(DOMAIN)'; then echo "не записано: .$(DOMAIN)"; exit 1; fi
 	@$(PODMAN) exec halogen-egress-proxy squid -k reconfigure
 	@echo "Разрешён домен '.$(DOMAIN)' (и поддомены)"
 
 whitelist-rm: ## make whitelist-rm DOMAIN=php.net
 	@test -n "$(DOMAIN)" || { echo "использование: make whitelist-rm DOMAIN=php.net"; exit 1; }
-	@grep -v '^\.$(DOMAIN)$$' $(WHITELIST) > $(WHITELIST).tmp && mv $(WHITELIST).tmp $(WHITELIST)
+	@grep -v '^\.$(DOMAIN)$$' $(WHITELIST) > $(WHITELIST).tmp && cat $(WHITELIST).tmp > $(WHITELIST) && rm -f $(WHITELIST).tmp
+	@if grep -v '^[[:space:]]*#' $(WHITELIST) | grep -qxF '.$(DOMAIN)'; then echo "не убрано: .$(DOMAIN)"; exit 1; fi
 	@$(PODMAN) exec halogen-egress-proxy squid -k reconfigure
 	@echo "Домен '.$(DOMAIN)' убран из whitelist"
 

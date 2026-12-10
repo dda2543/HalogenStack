@@ -204,6 +204,11 @@ services:
     image: docker.io/ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029  # 6.6-24.04_beta (amd64)
     container_name: halogen-egress-proxy
     restart: unless-stopped
+    # SIGTERM для squid — «завершиться аккуратно»: squid ждёт shutdown_lifetime
+    # (по умолчанию 30 с) и в podman-таймаут 10 с не попадает, каждый рестарт
+    # заканчивался SIGKILL (проверено 2026-12-10). SIGINT для squid = немедленное
+    # завершение, активные соединения обрываются — для прокси с одним клиентом приемлемо.
+    stop_signal: SIGINT
     networks: [egress, wan]   # единственный контейнер с маршрутом в интернет (wan)
     volumes:
       - ./config/squid/squid.conf:/etc/squid/squid.conf:ro,z

@@ -103,13 +103,36 @@
 			# (SecRuleRemoveById не делаем). Снимается ровно это имя, остальные цели
 			# правила остаются.
 			#
-			# Директива в coraza-caddy v2.6.2 не проверена: признак разбора —
-			# make waf-validate (он провижинит конфиг, то есть seclang читает живой
-			# Coraza), признак эффекта — греп 930120 по слепку лога после живого
-			# клика Verify в админке даёт 0.
-			# Для одного id держим ровно одну такую директиву: что делает вторая на
-			# том же id (дописывает цель или заменяет список) — не изучено.
+			# Директива проверена 2026-12-10 на coraza-caddy v2.6.2: validate её
+			# принимает (он провижинит конфиг, то есть seclang читает живой Coraza),
+			# регулярка в спецификации переменной работает, и снимается ровно одно имя
+			# поля. Способ проверки — не живой клик, а пара curl, она же негативный
+			# контроль: admin-waf-preflight.md §8.
 			SecRuleUpdateTargetById 930120 "!ARGS_NAMES:/(^|\.)forward_cookies$/"
+
+			# Профиль WebUI: POST /api/v1/auths/signup/user/update приносит аватар
+			# data:URI (ARGS:json.profile_image_url = data:image/png;base64,…), и на
+			# этом снимались шесть правил — 932235, 932260, 930120, 934170, 941130,
+			# 941170, Total Score 30 (замер смены 25). Дефолтный аватар тоже
+			# base64 → под On падало ЛЮБОЕ сохранение профиля, а не только загрузка
+			# своей картинки. Снимаем цель по имени поля, правила остаются живыми
+			# для всего остального трафика.
+			# Цена, принята осознанно: это поле выпадает из XSS-сигнатур (941130,
+			# 941170) на всех путях, не только на сохранении профиля — точечная
+			# альтернатива (ctl:ruleRemoveTargetById с условием по URI) в
+			# coraza-caddy не проверена вообще, в отличие от этих директив.
+			SecRuleUpdateTargetById 932235 "!ARGS:json.profile_image_url"
+			SecRuleUpdateTargetById 932260 "!ARGS:json.profile_image_url"
+			SecRuleUpdateTargetById 934170 "!ARGS:json.profile_image_url"
+			SecRuleUpdateTargetById 941130 "!ARGS:json.profile_image_url"
+			SecRuleUpdateTargetById 941170 "!ARGS:json.profile_image_url"
+
+			# Вторая директива на 930120 — то самое не изученное место: дописывает
+			# она цель или заменяет список. Развязка по прогону A/B/C/D из
+			# admin-waf-preflight.md §8: если A (forward_cookies) после этой правки
+			# снова даст 930120 — значит заменяет, и две цели надо склеить в одну
+			# строку, а не держать две.
+			SecRuleUpdateTargetById 930120 "!ARGS:json.profile_image_url"
 
 			# Куда пишутся срабатывания. При read_only rootfs писать в файл некуда,
 			# поэтому разбор опирается на логгер Caddy в stderr контейнера: модуль

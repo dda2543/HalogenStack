@@ -275,10 +275,17 @@ grep -aoE '\[data \\"[^\\]*' /tmp/waf-now.log | sort | uniq -c | sort -rn | head
 
 Лечить **снятием цели, а не правила**: с `SecRuleRemoveById 930120` уедет детект
 path traversal на публичном чате, ради которого CRS тут и стоит. В блоке
-`directives` **после** `Include` CRS:
+`directives` **после** `Include` CRS — семь директив (с комментариями они живут в
+`config/caddy/Caddyfile.waf`, здесь только список):
 
 ```
 SecRuleUpdateTargetById 930120 "!ARGS_NAMES:/(^|\.)forward_cookies$/"
+SecRuleUpdateTargetById 932235 "!ARGS:json.profile_image_url"
+SecRuleUpdateTargetById 932260 "!ARGS:json.profile_image_url"
+SecRuleUpdateTargetById 934170 "!ARGS:json.profile_image_url"
+SecRuleUpdateTargetById 941130 "!ARGS:json.profile_image_url"
+SecRuleUpdateTargetById 941170 "!ARGS:json.profile_image_url"
+SecRuleUpdateTargetById 930120 "!ARGS:json.profile_image_url"
 ```
 
 Поддержка `SecRuleUpdateTargetById` в coraza-caddy v2.6.2 **проверена
@@ -286,37 +293,57 @@ SecRuleUpdateTargetById 930120 "!ARGS_NAMES:/(^|\.)forward_cookies$/"
 то есть seclang читает живой Coraza), регулярка в спецификации переменной
 работает, и снимается ровно одно имя поля.
 
-Проверять не живым кликом, а парой `curl`: Coraza разбирает тело в фазе 2
-(`SecRequestBodyAccess On`) до похода наверх, поэтому код ответа приложения
-(401 без сессии админки) для проверки не важен.
+Проверять не живым кликом, а четырьмя `curl` (A/B/C/D): Coraza разбирает тело в
+фазе 2 (`SecRequestBodyAccess On`) до похода наверх, поэтому код ответа
+приложения (401 без сессии админки) не важен; URI — тоже, директивы глобальны и
+реагируют на тело. Каждая проба снимается **своим** слепком лога:
 
 ```bash
-# A — имя исключено → ни правила, ни 949110
-curl -k -s -o /dev/null --resolve ai.dda2543.ru:443:10.80.0.1 -X POST \
-  -H 'Content-Type: application/json' --data '{"forward_cookies":true}' \
-  https://ai.dda2543.ru/openai/verify
-# B — то же имя без `_cookies`, НЕ исключено → 930120 + 949110
-curl -k -s -o /dev/null --resolve ai.dda2543.ru:443:10.80.0.1 -X POST \
-  -H 'Content-Type: application/json' --data '{"forward_probe":true}' \
-  https://ai.dda2543.ru/openai/verify
-podman logs --since 30s halogen-waf > /tmp/waf-ab.log 2>&1
-grep -a -oE '\[id \\"[0-9]+\\"' /tmp/waf-ab.log | grep -oE '[0-9]+' | sort | uniq -c | sort -rn
+B64=$(head -c 600 /dev/urandom | base64 | tr -d '\n')
+URI=https://ai.dda2543.ru/api/v1/auths/signup/user/update
+probe() {
+  podman logs --since 1s halogen-waf >/dev/null 2>&1
+  curl -k -s -o /dev/null --resolve ai.dda2543.ru:443:10.80.0.1 -X POST \
+    -H 'Content-Type: application/json' --data "$2" "$URI"
+  sleep 1
+  printf '%-22s ' "$1"
+  podman logs --since 5s halogen-waf 2>&1 \
+    | grep -a -oE '\[id \\"[0-9]+\\"' | grep -oE '[0-9]+' | sort | uniq -c | tr '\n' ' '
+  echo
+}
+probe "A forward_cookies"   '{"forward_cookies":true}'
+probe "B forward_probe"     '{"forward_probe":true}'
+probe "C profile_probe"     "{\"profile_image_probe\":\"data:image/png;base64,$B64\"}"
+probe "D profile_image_url" "{\"profile_image_url\":\"data:image/png;base64,$B64\"}"
 ```
 
-B обязателен: **пусто в A само по себе ничего не значит** — сначала надо
-доказать, что конвейер вообще способен выдать id. Тот же контроль — заведомо
-грязный запрос (`?probe=%3Cscript%3Ealert(1)%3C%2Fscript%3E`), на нём штатно
-бьёт `941100/941110/941160/941390` + `949110`. Побочный вывод про балл: одного
-critical-правила хватает ровно до порога 5, поэтому «A без `949110`» = на этом
-поле балл больше ниоткуда.
+| проба | что проверяет | ожидаем |
+|---|---|---|
+| A | исключение `forward_cookies` живо и после правки под профиль: вторая директива на `930120` не затёрла первую | пусто |
+| B | `930120` живо в целом — мы его не оглушили целиком | `930120` + `949110` |
+| C | base64-нагрузка вообще способна бить правила профиля, иначе D молчит по неверной причине | шесть id + `949110` |
+| D | исключения по `profile_image_url` работают | пусто |
 
-Живой клик Verify всё равно нужен, но уже как галочка §E.1 перед `On`: он
-покрывает остальное тело реального запроса, а не только имя поля.
+B и C — негативный контроль для A и D соответственно: **пусто само по себе ничего
+не значит**, сначала надо доказать, что конвейер способен выдать id (тот же
+контроль — заведомо грязный query `?probe=%3Cscript%3Ealert(1)%3C%2Fscript%3E`,
+на нём штатно бьёт `941100/941110/941160/941390` + `949110`). Побочный вывод про
+балл: одного critical-правила хватает ровно до порога 5, поэтому «A без `949110`»
+= на этом поле балл больше ниоткуда.
 
-На одном id держим **ровно одну** такую директиву: что делает вторая на том же
-id — дописывает цель или заменяет список — не изучено, а `930120` есть и в
-списке правок под профиль. `SecRuleRemoveById` остаётся крайним средством для
-случаев, где аргумент не опознаётся.
+Развилки, обе решаются этим же прогоном:
+
+- **A вернуло `930120`** → вторая директива на том же id **заменяет** список
+  целей, а не дописывает; тогда две цели склеить в одну строку.
+- **D даёт `930120`, а пять остальных молчат** → у этого правила матч шёл по
+  имени, а не по значению, и к нему нужна цель `!ARGS_NAMES:/profile_image_url$/`.
+- **C пусто** → нагрузка слишком короткая, увеличить `B64` и повторить: без C
+  результат D нечитаем.
+
+`SecRuleRemoveById` остаётся крайним средством для случаев, где аргумент не
+опознаётся. Живой клик Verify и сохранение профиля всё равно нужны, но уже как
+галочка §E.1 перед `On`: они покрывают остальное тело реальных запросов, а не
+только имена полей.
 
 Только после этого менять `DetectionOnly` → `On`, переподнимать
 (`make public-up …` теми же аргументами) и заново проверить вход, чат и загрузку

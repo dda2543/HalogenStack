@@ -557,8 +557,12 @@ FAIL'ами, инверсия проверок RAM-only → дисковый к�
 
 ### E.1 Предполётная проверка без WAN (self-signed, bind на WG-адрес)
 
-- [ ] `sysctl net.ipv4.ip_unprivileged_port_start` = 0 (иначе публикация 443 в
-      rootless podman не поднимется).
+- [ ] `sysctl net.ipv4.ip_unprivileged_port_start` = 0 **или 443** (при 1024
+      публикация 443 в rootless podman не поднимется в принципе:
+      `rootlessport cannot expose privileged port 443 … (currently 1024)`).
+      На сервере с 2026-12-10 = 443, закреплено в
+      `/etc/sysctl.d/99-halogen-waf.conf`. 443 вместо 0 сознательно: порт 80
+      остаётся привилегированным, и `make cert` под sudo не затрагивается.
 - [ ] `make waf-build` собирает образ; фактические версии печатает
       `make waf-versions` — они берутся из `/etc/coraza/BUILD.txt`, который
       сборка пишет из go build info самого бинарника (в нём же версия
@@ -582,6 +586,19 @@ FAIL'ами, инверсия проверок RAM-only → дисковый к�
       → `make public-ps`: 6 контейнеров, `halogen-waf` Up (healthy). Именно
       `public-ps`: `make ps` перечисляет только фазу 1 (в его рецепте один
       `compose.yaml`), и waf там не виден даже когда работает.
+      **Пересобрав образ, контейнер надо пересоздать руками**: `podman rm -f
+      halogen-waf` и повторный `public-up` (он создаст недостающий контейнер,
+      фаза 1 не тронется). `podman-compose up -d` сравнивает конфигурацию
+      контейнера, но **не сравнивает id образа за тегом**, и существующий просто
+      стартует снова. Замер 2026-12-10: waf час крутил restart-цикл с EPERM на
+      образе `3e117be4ed82` (первая сборка смены 24, до починки мандатов), тогда
+      как тег уже указывал на `7b0bbdfc9b4a` — `restarts=1530`. Проверка, что
+      доехал свежий образ: `podman inspect halogen-waf --format '{{.Image}}'`
+      против `podman images -q localhost/halogen-waf:local`, и `podman exec
+      halogen-waf getcap /usr/bin/caddy` → пусто.
+      Рядом: при **неизменной** конфигурации фазы 1 `public-up` её не
+      пересоздаёт — простоя движка нет (в прогоне смены 24 конфигурация
+      менялась, и тогда стек встал заново).
 - [ ] `make waf-validate` — OK. Это одна проверка покрывает синтаксис Caddyfile,
       seclang-блок с включением CRS и читаемость сертификата (`caddy validate`
       грузит и провижинит конфиг целиком).

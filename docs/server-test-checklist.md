@@ -484,6 +484,24 @@ FAIL'ами, инверсия проверок RAM-only → дисковый к�
       туннеля Content-Type уже не фильтруется. Что squid режет видно и по логу
       web-ui: до `OFFLINE_MODE` там был `httpx.ProxyError: 403 Forbidden` на
       попытку тянуть HuggingFace.
+- [ ] squid: **положительная** проверка whitelist (цикл add → проверка → rm).
+      Отрицательная строка выше этот класс ошибок не ловит: пока CONNECT режется
+      порядком правил, «403 на не-белый домен» выглядит правильно, а разрешённый
+      домен остаётся недоступным. Случай 2026-12-10: `deny !method_get` стоял раньше
+      `allow CONNECT allowed_sites`, и HTTPS не работал ни для одного домена.
+      `make whitelist-add DOMAIN=php.net`
+      → HTTP без редиректов: `podman exec halogen-web-ui python -c 'import requests as r;print(r.get("http://php.net",allow_redirects=False).status_code)'` → **301**;
+      → HTTPS, это и есть проверка CONNECT: `podman exec halogen-web-ui python -c 'import requests as r;print(r.get("https://php.net",timeout=15).status_code)'` → **200**;
+      → `make whitelist-rm DOMAIN=php.net` обязан отработать **без** рестарта
+      контейнера: `whitelist-rm` пишет в ту же ноду (`cat > file`), а `mv` оставил бы
+      squid со старым списком — отозванный домен остался бы разрешённым.
+      Признак устаревшего bind-mount отдельного файла: `podman exec
+      halogen-egress-proxy cat /etc/squid/whitelist.txt` ≠ хостовый файл →
+      `podman restart halogen-egress-proxy`. Оба `make`-таргета теперь сверяют файл
+      внутри контейнера и при расхождении падают с этим указанием. То же касается
+      `git pull`: он заменяет файлы целиком, и после подтягивания `squid.conf` или
+      `whitelist.txt` контейнер обязан быть перезапущен — иначе squid крутит прежнюю
+      конфигурацию (так и выглядел исходный отказ 2026-12-10).
 - [ ] SELinux на этом хосте **нет** (подтверждено 2026-10-28: `dpkg -l |
       grep selinux` даёт только `libselinux1` — рантайм-библиотека, приходит
       как зависимость; Ubuntu по умолчанию на AppArmor). Проверено напрямую:

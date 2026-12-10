@@ -76,14 +76,21 @@ node-exporter, blackbox-exporter, prometheus, grafana.
 - Механизм auth-provider (подтверждён): reverse-proxy → forward-auth к
   auth-provider на каждый запрос; ключи в файлах хоста, перечитывание по
   сигналу/таймеру.
-- Путь агентов (решение 2026-10-26, заменило «HTTP в LAN» и «self-signed TLS»):
-  **WireGuard на сервере + VLAN-containment на роутере**. `8731` биндится на
-  туннельный адрес (`LAN_IP=10.80.0.1`), в LAN слушателя нет; из интернета
-  **планируются** только 443 и 80 (ACME) — сейчас входящие порты закрыты (§6.9). Два слоя ключей (пир WG + `keys.acl`) —
-  осознанно. Документация: `docs/admin-router-mikrotik.md`,
-  `docs/admin-server-ubuntu.md`, `docs/admin-client-macos.md`; канон —
-  `docs/architecture.md` §3.1. Реализация — вне репозитория (роутер и хост),
-  агент к ней не причастен.
+- Путь агентов (решение 2026-10-26, заменило «HTTP в LAN» и «self-signed TLS»;
+  **поднят 2026-12-10**): **WireGuard + VLAN-containment на роутере**. Сервер
+  переехал в VLAN 20 (`10.20.0.10`, через управляемый коммутатор —
+  `docs/admin-router-mikrotik.md` §2b), `8731` биндится на туннельный адрес
+  (`LAN_IP=PUBLIC_BIND_IP=10.80.0.1`), в LAN слушателя нет; из интернета
+  **планируются** только 443 и 80 (ACME) — сейчас входящие порты закрыты (§6.9).
+  Два слоя ключей (пир WG + `keys.acl`) — осознанно. Прогон после переезда:
+  `check.sh -s A,B` = PASS 38 · FAIL 0, `check-wg.sh` = PASS 10 · FAIL 0, дисковый
+  prompt-кэш пережил пересоздание контейнера. Containment «сервер → LAN»
+  недоказуем, пока Wi-Fi держит сервер в `bridge-WiFi` (решение 2026-12-10 —
+  выключить). `PUBLIC_BIND_IP=10.80.0.1` годен для предполёта §E.1, но при
+  открытии WAN 443 надо биндить на адрес VLAN 20: dst-nat приходит на него.
+  Документация: `docs/admin-router-mikrotik.md`, `docs/admin-server-ubuntu.md`,
+  `docs/admin-client-macos.md`; канон — `docs/architecture.md` §3.1. Реализация —
+  вне репозитория (роутер и хост).
 - Whitelist доменов WebUI: **изначально пуст**; в документации — пример
   добавления php.net.
 - web-ui запускается с `OFFLINE_MODE: "true"` (решение 2026-10-26): эмбеддинги с
@@ -614,9 +621,11 @@ node-exporter, blackbox-exporter, prometheus, grafana.
 
 ## 9. Roadmap (после MVP)
 
-- Внедрение пути агентов по §1.2: WG на сервере + VLAN на MikroTik (доки
-  `admin-router-mikrotik.md` / `admin-server-ubuntu.md` / `admin-client-macos.md`),
-  затем смена `LAN_IP` в `.env` на `10.80.0.1` и проверка чек-листа §B.
+- Путь агентов по §1.2 поднят 2026-12-10 (WG + VLAN 20, `LAN_IP=10.80.0.1`,
+  чек-лист §B зелёный). Осталось: выключить Wi-Fi на сервере (без этого
+  containment «сервер → LAN» недоказуем), перевести URL трёх агентов на
+  `halogen.dda2543.ru`, и при открытии WAN сменить `PUBLIC_BIND_IP` с туннельного
+  адреса на адрес VLAN 20.
 - **Стабильное имя вместо голого IP в клиентских URL** — вынесено в вопрос **7.4**
   (`/notes/questions.md`): поднят 2026-11-15, когда переезд адреса потребовал
   ручной правки `HALOGEN_BASE_URL` у трёх агентов. Молча не внедряем.

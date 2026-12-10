@@ -127,15 +127,15 @@
 			SecRuleUpdateTargetById 941130 "!ARGS:json.profile_image_url"
 			SecRuleUpdateTargetById 941170 "!ARGS:json.profile_image_url"
 
-			# Вторая директива на 930120. Замер 2026-12-10 (прогон A/B/C/D,
-			# admin-waf-preflight.md §8): директивы на одном id **дописывают** цель —
-			# при существующей второй проба A осталась чистой. Но цель обязана быть
-			# из той же коллекции, что и матч: у профиля 930120 бьёт по ИМЕНИ
-			# (json.profile_image_url содержит .profile — имя файла из
-			# restricted-files.data, тот же механизм, что .forward выше), поэтому
-			# здесь ARGS_NAMES, а не ARGS. Пять правил выше, наоборот, матчат по
-			# значению — им достаточно ARGS.
-			SecRuleUpdateTargetById 930120 "!ARGS_NAMES:/profile_image_url$/"
+			# Цель по profile_image_url для 930120 — НЕ снята, и вот почему
+			# (замер 2026-12-10, прогон A/B/C/D, admin-waf-preflight.md §8). Спецификация
+			# json.profile_image_url верная — пять директив ниже по ней работают. Но
+			# 930120 не снималась ни !ARGS:json.profile_image_url, ни
+			# !ARGS_NAMES:/profile_image_url$/: значит на одном id действует только
+			# ПЕРВАЯ директива, вторая молча игнорируется (A при обеих оставалась
+			# чистой). Обе цели надо объединить в одну директиву — форма объединения
+			# ещё не проверена, а до неё профиль под On по-прежнему набирает балл.
+			# SecRuleUpdateTargetById 930120 "!ARGS_NAMES:/profile_image_url$/"
 
 			# Куда пишутся срабатывания. При read_only rootfs писать в файл некуда,
 			# поэтому разбор опирается на логгер Caddy в stderr контейнера: модуль

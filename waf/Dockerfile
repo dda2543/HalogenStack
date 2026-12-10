@@ -54,7 +54,29 @@ RUN xcaddy build --with github.com/corazawaf/coraza-caddy/v2@${CORAZA_CADDY_VERS
 
 # Та же версия, что и у builder'а (см. выше).
 FROM docker.io/library/caddy:2.11.9
-COPY --from=builder /usr/bin/caddy /usr/bin/caddy
+# Бинарник из builder-стадии переезжает НЕ как есть, а перезаписью содержимого.
+# Причина (замер 2026-12-10): `xcaddy` оставляет /usr/bin/caddy с file-mandate
+# `cap_net_bind_service=ep` (видно по `getcap /usr/bin/caddy`), а `COPY` такие
+# xattrs переносит. С `cap_drop: [ALL]` в compose.public.yaml exec бинарника с
+# мандатами даёт EPERM — контейнер уходит в restart-цикл, не доходя до разбора
+# Caddyfile:
+#   exec container process `/usr/bin/caddy`: Operation not permitted
+# Триггер — именно `--user 0:0 --cap-drop ALL`, `no-new-privileges` к этому не
+# при чём (проверено раздельно); сток-образ `caddy:2.11.9` тех же трёх флагов не
+# боится, мандаты приносит builder.
+# Лечится тем, что мандатный файл вообще не попадает в образ: содержимое
+# бинарника из builder-стадии переливается в /usr/bin/caddy БАЗОВОГО образа,
+# а он без мандатов (сток-`caddy:2.11.9` под теми же тремя флагами печатает
+# версию). Файл-получатель определяет мандаты, а не файл-источник. На `setcap`
+# не рассчитываем (утилита в образе есть, но полагаться на неё в сборке не
+# хочется), поэтому `cat >` + проверка через `getcap` — она обязана быть пустой.
+# `command -v getcap` отдельной проверкой: без утилиты `test -z "$(getcap …)"`
+# прошёл бы молча, а это ровно та тихая дыра, из-за которой всё и проверяется.
+# Целостность самого бинарника проверяет шаг BUILD.txt ниже: он вызывает
+# `caddy version`.
+COPY --from=builder /usr/bin/caddy /opt/caddy.built
+RUN cat /opt/caddy.built > /usr/bin/caddy && rm /opt/caddy.built && chmod 755 /usr/bin/caddy && \
+    command -v getcap >/dev/null && test -z "$(getcap /usr/bin/caddy)"
 # Базовые директивы Coraza (SecDefaultAction и пр.) лежат внутри модуля и
 # подключаются в Caddyfile как `Include @coraza.conf-recommended`.
 #

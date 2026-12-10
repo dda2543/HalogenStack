@@ -6,13 +6,29 @@
 # чтобы Caddy не понадобился CAP_NET_BIND_SERVICE.
 # Сертификат — с хоста, certbot + deploy-hook (make cert), read-only монтирование.
 #
-# ТРИ ВЕЩИ ЗДЕСЬ НЕ ПРОВЕРЕНЫ НИ РАЗУ (каркас написан 2026-10-26 без podman и
-# без справочника по coraza-caddy; предполётный прогон — docs/admin-waf-preflight.md):
-#   1) синтаксис блока `seclang` и `Include @coraza.conf-recommended` — проверка:
-#      `make waf-validate` (caddy validate грузит и провижинит конфиг целиком);
-#   2) читаются ли .data-файлы CRS из /etc/coraza/rules — та же проверка;
-#   3) куда Coraza пишет срабатывания при read_only rootfs — проверка: любой
-#      отрезанный запрос + `make public-logs | grep -i coraza`.
+# СИНТАКСИС Coraza здесь переписан 2026-12-10 по README coraza-caddy v2.6.2.
+# Прежний каркас (2026-10-26, написан без podman и без справочника) использовал
+# глобальный блок `seclang { … }` — в v2 такого нет: `caddy list-modules` по
+# собранному образу не показывает ни одного caddy.global_options.*, а Coraza
+# зарегистрирована только как http.handlers.waf. Отсюда падение на старте:
+#   unrecognized global option: seclang
+# Канон v2: директива `coraza_waf` в сайте + seclang внутри `directives`
+# (backtick-строка) + обязательный `order coraza_waf first`.
+#
+# CRS берётся ИЗ БИНАРНИКА (`load_owasp_crs`), не с диска: `@`-пути — ресурсы
+# из вкомпилированного coraza-coreruleset, и `load_owasp_crs` — то, что делает
+# их разрешимыми (без него `Include @coraza.conf-recommended` падает как
+# `open @coraza.conf-recommended: no such file or directory`). Побочный эффект,
+# ради которого это выбрано: правила CRS v4 ссылаются на свои .data голыми
+# именами (`@pmFromFile iis-errors.data`), и из embedded-FS они резолвятся
+# оттуда же, а не из CWD процесса (/srv). Файлы на диске в /etc/coraza/rules
+# этим конфигом не читаются — см. waf/Dockerfile.
+#
+# ЧТО ЕЩЁ НЕ ПРОВЕРЕНО (предполёт — docs/admin-waf-preflight.md):
+#   1) куда Coraza пишет срабатывания при read_only rootfs — любой отрезанный
+#      запрос + `make public-logs | grep -i coraza`;
+#   2) ложные срабатывания CRS на наших сценариях (вход, чат с JSON, загрузка
+#      файла) — до их разбора SecRuleEngine остаётся DetectionOnly.
 
 {
 	admin off
@@ -24,45 +40,52 @@
 	# и молча не поднимается (наружу отсюда всё равно не выйти: сеть `public` — internal).
 	auto_https off
 
-	seclang {
-		# Базовые директивы Coraza из модуля (SecDefaultAction и пр.) — первыми.
-		Include @coraza.conf-recommended
-
-		# Первый прогон — только детект: пишется в лог, не блокируется.
-		# Когда разобраны ложные срабатывания (см. docs/admin-public.md §4) — On.
-		SecRuleEngine DetectionOnly
-
-		# Тело запроса нужно: web-ui шлёт JSON и загружает файлы.
-		SecRequestBodyAccess On
-		SecRequestBodyLimit 20971520
-		SecRequestBodyLimitAction Reject
-
-		# Тело ОТВЕТА не разбираем — осознанно, а не «так вышло». При On Coraza
-		# буферизует ответ, а ответы LLM идут SSE-потоком по минутам; правила CRS
-		# на тело ответа (утечки, стектрейсы) ради этого глушатся. Выключено и в
-		# @coraza.conf-recommended — здесь строка стоит, чтобы решение было
-		# видным: SSE сквозь WAF обязан идти чанками (чек-лист §E).
-		SecResponseBodyAccess Off
-
-		Include /etc/coraza/crs-setup.conf
-		Include /etc/coraza/rules/*.conf
-
-		# Куда пишутся срабатывания. При read_only rootfs писать в файл некуда,
-		# поэтому разбор опирается на логгер Caddy в stderr контейнера — на это
-		# же опирается `make public-logs | grep -i coraza` (admin-public.md §4).
-		# Если grep даёт пусто при заведомо отрезанном запросе, аудит включают
-		# явно и сразу в tmpfs (каталог добавить в tmpfs compose.public.yaml):
-		#   SecAuditEngine RelevantOnly
-		#   SecAuditLogType Serial
-		#   SecAuditLog /var/log/coraza/audit.log
-		# Проверено ли это в этой версии модуля — НЕ проверено.
-	}
+	# Требование модуля: Coraza обязана отработать раньше reverse_proxy, иначе
+	# запрос уйдёт наверх не проверенным (README coraza-caddy v2).
+	order coraza_waf first
 }
 
 {$PUBLIC_DOMAIN}:8443 {
 	tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/privkey.pem
 
-	coraza
+	coraza_waf {
+		load_owasp_crs
+
+		directives `
+			# Базовые директивы Coraza из модуля (SecDefaultAction, SecTmpDir и пр.)
+			# — первыми, наши переопределения сразу после них, правила CRS — последними.
+			Include @coraza.conf-recommended
+
+			# Первый прогон — только детект: пишется в лог, не блокируется.
+			# Когда разобраны ложные срабатывания (см. docs/admin-public.md §4) — On.
+			SecRuleEngine DetectionOnly
+
+			# Тело запроса нужно: web-ui шлёт JSON и загружает файлы.
+			SecRequestBodyAccess On
+			SecRequestBodyLimit 20971520
+			SecRequestBodyLimitAction Reject
+
+			# Тело ОТВЕТА не разбираем — осознанно, а не «так вышло». При On Coraza
+			# буферизует ответ, а ответы LLM идут SSE-потоком по минутам; правила CRS
+			# на тело ответа (утечки, стектрейсы) ради этого глушатся. Выключено и в
+			# @coraza.conf-recommended — здесь строка стоит, чтобы решение было
+			# видным: SSE сквозь WAF обязан идти чанками (чек-лист §E).
+			SecResponseBodyAccess Off
+
+			Include @crs-setup.conf.example
+			Include @owasp_crs/*.conf
+
+			# Куда пишутся срабатывания. При read_only rootfs писать в файл некуда,
+			# поэтому разбор опирается на логгер Caddy в stderr контейнера — на это
+			# же опирается `make public-logs | grep -i coraza` (admin-public.md §4).
+			# Если grep даёт пусто при заведомо отрезанном запросе, аудит включают
+			# явно и сразу в tmpfs (каталог добавить в tmpfs compose.public.yaml):
+			#   SecAuditEngine RelevantOnly
+			#   SecAuditLogType Serial
+			#   SecAuditLog /var/log/coraza/audit.log
+			# Проверено ли это в этой версии модуля — НЕ проверено.
+		`
+	}
 
 	# Ответы LLM/WebUI (SSE) не буферизуем.
 	reverse_proxy reverse-proxy:8080 {

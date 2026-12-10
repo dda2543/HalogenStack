@@ -1,8 +1,18 @@
-# waf-firewall: Caddy 2 + Coraza (coraza-caddy) + правила OWASP CRS.
-# Собирается НА СЕРВЕРЕ: make waf-build (сборке нужен доступ в интернет).
+# waf-firewall: Caddy 2 + модуль Coraza (coraza-caddy). Собирается НА СЕРВЕРЕ:
+# make waf-build (сборке нужен доступ в интернет — Go тянет модули).
 # АГЕНТОМ НЕ СОБИРАЛСЯ (в песочнице нет podman, а прокси песочницы не пускает
 # к github — проверено 2026-12-09 CONNECT'ом: 403 на api.github.com и
 # raw.githubusercontent.com).
+#
+# ПРАВИЛ OWASP CRS ЗДЕСЬ БОЛЬШЕ НЕТ ОТДЕЛЬНОЙ СТАДИИ (снята 2026-12-10).
+# Прежний каркас скачивал tarball coreruleset v4.4.0 в /etc/coraza/rules, но
+# working-конфиг эти файлы не читает: coraza-caddy v2 приносит CRS
+# вкомпилированным (`load_owasp_crs` + `Include @owasp_crs/*.conf`), и копия с
+# диска была бы вторым комплектом правил в образе — молча неиспользуемым.
+# Фактическая версия CRS теперь читается из бинарника (см. go version -m ниже),
+# а не переписывается сюда руками: для coraza-caddy v2.6.2 это
+# coraza-coreruleset/v4 v4.25.0, и расхождение с записанным когда-то v4.4.0
+# ровно то, ради чего версии берут из артефакта, а не из памяти.
 #
 # ПОЧЕМУ ТЕГИ ОБРАЗОВ — ЛИТЕРАЛЫ В `FROM`, А НЕ `${ARG}` (замерено на сервере
 # 2026-12-09, первая же попытка сборки). podman-compose разбирает Dockerfile
@@ -11,31 +21,14 @@
 # ARG превращает в строку без `FROM`, и buildah падает с
 # `determining starting point for build: no FROM statement found`. Версии
 # пинятся правкой литерала в `FROM` (и так нагляднее: пин виден в diff), а ARG
-# внутри стадии — только для версий, которые уходят в `RUN` (CRS, coraza-caddy).
+# внутри стадии — только для версий, которые уходят в `RUN`.
 #
 # Пин по digest здесь сознательно не используется: digest пинит один `FROM`, а
-# источников версии тут три (tarball CRS, Go-модуль coraza-caddy, базовый образ),
-# так что один digest иллюзию воспроизводимости не даёт. Фиксируются все три;
-# что реально собрано — показывает `make waf-versions` (файл /etc/coraza/BUILD.txt
-# пишет сама сборка). Порядок фиксации — docs/admin-waf-preflight.md §2.
-
-# --- правила CRS ---
-# Тег alpine оставлен минорным: стадия нужна только чтобы скачать и распаковать
-# tarball, в финальный образ от неё не попадает ничего кроме файлов правил.
-FROM docker.io/library/alpine:3.20 AS crs
-# Актуальные теги: https://github.com/coreruleset/coreruleset/tags
-# Проверено 2026-12-09 на сервере: tarball этого тега скачивается, после
-# распаковки и `mv` каталог rules/ содержит *.conf (проверка `ls` ниже прошла).
-ARG CRS_VERSION=v4.4.0
-# Пустой rules/ означал бы, что tarball распался не туда (смена имени каталога
-# или тегов) — иначе это молча WAF без правил. Проверка дешёвая и ловит это на
-# сборке, а не в бою.
-RUN apk add --no-cache curl ca-certificates tar && \
-    curl -fsSL "https://github.com/coreruleset/coreruleset/archive/refs/tags/${CRS_VERSION}.tar.gz" \
-      | tar xz -C /opt && \
-    mv /opt/coreruleset-* /opt/crs && \
-    ls /opt/crs/rules/*.conf >/dev/null && \
-    echo "crs=${CRS_VERSION}" > /opt/crs-build.txt
+# источников версии два (базовый образ и Go-модуль coraza-caddy, с которым
+# транзитивно приходит CRS), так что один digest иллюзию воспроизводимости не
+# даёт. Что реально собрано — показывает `make waf-versions` (файл
+# /etc/coraza/BUILD.txt пишет сама сборка из go build info). Порядок фиксации —
+# docs/admin-waf-preflight.md §3.
 
 # --- бинарник Caddy с модулем Coraza ---
 # Версии зафиксированы 2026-12-09 по первой успешной сборке (было: `2-builder`,
@@ -49,8 +42,16 @@ FROM docker.io/library/caddy:2.11.9-builder AS builder
 # скачивал и `coraza-caddy` v1.2.2 — это транзитивная зависимость, а не второй
 # подключённый модуль: в `go get` участвовал только `v2`.
 ARG CORAZA_CADDY_VERSION=v2.6.2
+# Провенанс берётся из самого бинарника: Go встраивает в него список модулей, и
+# `go version -m` его печатает. Это единственное, что отвечает на «какая CRS у
+# нас внутри», потому что в Dockerfile её больше нет — она приходит транзитивно
+# с coraza-caddy. `test -s` рядом, потому что пустой файл иначе молча уехал бы в
+# BUILD.txt и вопрос остался бы без ответа.
 RUN xcaddy build --with github.com/corazawaf/coraza-caddy/v2@${CORAZA_CADDY_VERSION} && \
-    echo "coraza-caddy=${CORAZA_CADDY_VERSION}" > /coraza-build.txt
+    go version -m /usr/bin/caddy \
+      | awk '/corazawaf|coreruleset/ {sub("github.com/corazawaf/", "", $2); print $2 "=" $3}' \
+      > /coraza-build.txt && \
+    test -s /coraza-build.txt
 
 # Та же версия, что и у builder'а (см. выше).
 FROM docker.io/library/caddy:2.11.9
@@ -77,24 +78,12 @@ FROM docker.io/library/caddy:2.11.9
 COPY --from=builder /usr/bin/caddy /opt/caddy.built
 RUN cat /opt/caddy.built > /usr/bin/caddy && rm /opt/caddy.built && chmod 755 /usr/bin/caddy && \
     command -v getcap >/dev/null && test -z "$(getcap /usr/bin/caddy)"
-# Базовые директивы Coraza (SecDefaultAction и пр.) лежат внутри модуля и
-# подключаются в Caddyfile как `Include @coraza.conf-recommended`.
-#
-# Копируется ВЕСЬ каталог rules/, а не только *.conf: в CRS v4 там же лежат
-# .data-файлы, на которые правила ссылаются через @pmf. Если Coraza на
-# `Include` сообщит о недоступном .data, дело в резолве пути (у tarball
-# layout /opt/crs/rules, у нас /etc/coraza/rules) — лечится копированием в
-# /opt/crs/rules, а не правкой правил; ловится `make waf-validate`.
-COPY --from=crs /opt/crs/rules/ /etc/coraza/rules/
-COPY --from=crs /opt/crs/crs-setup.conf.example /etc/coraza/crs-setup.conf
 
 # Провенанс сборки: чтобы «какие версии у нас реально стоят» отвечал сам образ,
-# а не память администратора. Версии приносят стадии (свои ARG видят только
-# свои стадии), `caddy version` и дата добавляются здесь; промежуточные файлы
-# удаляются, чтобы не плодить копии в образе.
-COPY --from=crs /opt/crs-build.txt /etc/coraza/.BUILD.crs
+# а не память администратора. Строки о coraza/coreruleset приносит builder
+# (go build info), `caddy version` и дата добавляются здесь.
 COPY --from=builder /coraza-build.txt /etc/coraza/.BUILD.coraza
 RUN { echo "caddy=$(caddy version)"; \
-      cat /etc/coraza/.BUILD.crs /etc/coraza/.BUILD.coraza; \
+      cat /etc/coraza/.BUILD.coraza; \
       echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } > /etc/coraza/BUILD.txt && \
-    rm /etc/coraza/.BUILD.crs /etc/coraza/.BUILD.coraza
+    rm /etc/coraza/.BUILD.coraza

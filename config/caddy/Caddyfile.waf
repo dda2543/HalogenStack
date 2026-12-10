@@ -23,12 +23,21 @@
 # именами (`@pmFromFile iis-errors.data`), и из embedded-FS они резолвятся
 # оттуда же, а не из CWD процесса (/srv). Файлы на диске в /etc/coraza/rules
 # этим конфигом не читаются — см. waf/Dockerfile.
+# Версия встроенного CRS — та, что vendored в coraza-caddy v2.6.2:
+# coraza-coreruleset/v4 v4.25.0 (его go.mod). Она НЕ равна прежнему пину
+# CRS_VERSION=v4.4.0 из Dockerfile, и правил это меняет немало.
+#
+# ВАЖНО ПРИ ПРАВКЕ: внутри `directives` backtick-строки **не бывает** backtick'а
+# — lexer Caddy (caddyconfig/caddyfile/lexer.go) закрывает токен по первому же
+# обратному кавычки, а escape-последовательности для backtick-строк не
+# обрабатывает вовсе. Комментарий с backtick'ом внутри directives даёт
+# невнятное `unexpected EOF` в конце файла. Вне quoted-строк backtick'и в
+# комментариях безопасны — вот этот абзац тому пример.
 #
 # ЧТО ЕЩЁ НЕ ПРОВЕРЕНО (предполёт — docs/admin-waf-preflight.md):
-#   1) куда Coraza пишет срабатывания при read_only rootfs — любой отрезанный
-#      запрос + `make public-logs | grep -i coraza`;
-#   2) ложные срабатывания CRS на наших сценариях (вход, чат с JSON, загрузка
-#      файла) — до их разбора SecRuleEngine остаётся DetectionOnly.
+#   1) ложные срабатывания CRS на наших сценариях (вход, чат с JSON, загрузка
+#      файла) — до их разбора SecRuleEngine остаётся DetectionOnly;
+#   2) что именно пишется в лог при DetectionOnly — грепать по «waf», см. ниже.
 
 {
 	admin off
@@ -72,18 +81,29 @@
 			# видным: SSE сквозь WAF обязан идти чанками (чек-лист §E).
 			SecResponseBodyAccess Off
 
+			# Ловушка на будущее: crs-setup.conf.example у CRS 4.2x сам объявляет
+			# SecDefaultAction для фаз 1-5, и любая наша SecDefaultAction после
+			# этого Include роняет старт («SecDefaultAction already defined for
+			# this phase»). Своих здесь нет намеренно; если понадобятся — включать
+			# @crs-setup.conf.example-nodefaultact вместо этого файла.
 			Include @crs-setup.conf.example
 			Include @owasp_crs/*.conf
 
 			# Куда пишутся срабатывания. При read_only rootfs писать в файл некуда,
-			# поэтому разбор опирается на логгер Caddy в stderr контейнера — на это
-			# же опирается `make public-logs | grep -i coraza` (admin-public.md §4).
-			# Если grep даёт пусто при заведомо отрезанном запросе, аудит включают
+			# поэтому разбор опирается на логгер Caddy в stderr контейнера: модуль
+			# прогоняет срабатывания через zap-логгер Caddy, имя логгера — id
+			# модуля, то есть в логе это «http.handlers.waf». Грепать
+			# make public-logs надо по waf, а не по coraza (admin-public.md §4
+			# и чек-лист §E говорят «coraza» — это неверно).
+			# Если лог пуст при заведомо отрезанном запросе, аудит включают
 			# явно и сразу в tmpfs (каталог добавить в tmpfs compose.public.yaml):
 			#   SecAuditEngine RelevantOnly
 			#   SecAuditLogType Serial
 			#   SecAuditLog /var/log/coraza/audit.log
-			# Проверено ли это в этой версии модуля — НЕ проверено.
+			# Audit Coraza пишет сама, мимо логгера Caddy (TROUBLESHOOTING.md
+			# coraza-caddy), поэтому он от уровня логов не зависит — в отличие от
+			# SecDebugLogLevel: тот требует ещё и log { level DEBUG } в глобальном
+			# блоке, иначе Caddy отфильтрует записи до записи в файл.
 		`
 	}
 

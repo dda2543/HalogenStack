@@ -110,32 +110,20 @@
 			# контроль: admin-waf-preflight.md §8.
 			SecRuleUpdateTargetById 930120 "!ARGS_NAMES:/(^|\.)forward_cookies$/"
 
-			# Профиль WebUI: POST /api/v1/auths/signup/user/update приносит аватар
-			# data:URI (ARGS:json.profile_image_url = data:image/png;base64,…), и на
-			# этом снимались шесть правил — 932235, 932260, 930120, 934170, 941130,
-			# 941170, Total Score 30 (замер смены 25). Дефолтный аватар тоже
-			# base64 → под On падало ЛЮБОЕ сохранение профиля, а не только загрузка
-			# своей картинки. Снимаем цель — это поле, сами правила остаются живыми
-			# для всего остального трафика.
-			# Цена, принята осознанно: это поле выпадает из XSS-сигнатур (941130,
-			# 941170) на всех путях, не только на сохранении профиля — точечная
-			# альтернатива (ctl:ruleRemoveTargetById с условием по URI) в
-			# coraza-caddy не проверена вообще, в отличие от этих директив.
-			SecRuleUpdateTargetById 932235 "!ARGS:json.profile_image_url"
-			SecRuleUpdateTargetById 932260 "!ARGS:json.profile_image_url"
-			SecRuleUpdateTargetById 934170 "!ARGS:json.profile_image_url"
-			SecRuleUpdateTargetById 941130 "!ARGS:json.profile_image_url"
-			SecRuleUpdateTargetById 941170 "!ARGS:json.profile_image_url"
-
-			# Цель по profile_image_url для 930120 — НЕ снята, и вот почему
-			# (замер 2026-12-10, прогон A/B/C/D, admin-waf-preflight.md §8). Спецификация
-			# json.profile_image_url верная — пять директив ниже по ней работают. Но
-			# 930120 не снималась ни !ARGS:json.profile_image_url, ни
-			# !ARGS_NAMES:/profile_image_url$/: значит на одном id действует только
-			# ПЕРВАЯ директива, вторая молча игнорируется (A при обеих оставалась
-			# чистой). Обе цели надо объединить в одну директиву — форма объединения
-			# ещё не проверена, а до неё профиль под On по-прежнему набирает балл.
-			# SecRuleUpdateTargetById 930120 "!ARGS_NAMES:/profile_image_url$/"
+			# Профиль WebUI НЕ лечим — решение человека 2026-12-10: наружу
+			# ограничения остаются, профили настраивает администратор вручную.
+			# Замер: POST /api/v1/auths/signup/user/update приносит аватар data:URI
+			# и на этом снимает шесть правил — 932235, 932260, 930120, 934170,
+			# 941130, 941170, Total Score 30; дефолтный аватар тоже base64, то есть
+			# под On отрезается ЛЮБОЕ сохранение профиля. Снять эти цели означало бы
+			# вынуть из публичного фильтра XSS-сигнатуры (941130, 941170) на всех
+			# путях — выбрано обратное. Отрезан при этом только публичный путь:
+			# LAN/WG идёт на 8731 мимо waf (docs/architecture.md §3.1), и именно
+			# оттуда профили и настраиваются.
+			# Механизм (пробы E/F, admin-waf-preflight.md §8): 930120 бьёт по ИМЕНИ
+			# поля — json.profile_image_url содержит .profile, имя файла из
+			# restricted-files.data, тот же механизм, что .forward выше; остальные
+			# пять правил матчат по значению (base64).
 
 			# Куда пишутся срабатывания. При read_only rootfs писать в файл некуда,
 			# поэтому разбор опирается на логгер Caddy в stderr контейнера: модуль

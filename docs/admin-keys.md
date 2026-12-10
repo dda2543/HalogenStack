@@ -35,24 +35,48 @@ make key-rm NAME=agent-lap1     # удалить ключ (отзыв)
 (секунды). Отзыв: следующий запрос со старым/удалённым ключом получает 401.
 
 **Внимание: ключ `webui` — исключение из «ничего перезапускать не нужно».**
-Его значение живёт в двух местах — в `keys.acl` и в `.env`
-(`WEBUI_SERVICE_KEY`), откуда попадает в окружение контейнера. Перевыпуск
-или отзыв ломают web-ui: auth-provider старый ключ уже не принимает, а web-ui
-продолжает слать значение из своего окружения и получает 401 на каждый запрос
-к LLM. После `key-rotate NAME=webui` обязательно вписать новое значение в
-`.env` и выполнить `make up`. Проверка: `make logs` у web-ui не должен
-показывать 401 на обращениях к LLM.
+Его значение живёт в **трёх** местах: `keys.acl`, `.env` (`WEBUI_SERVICE_KEY`)
+и таблица `config` в БД Open WebUI (том `webui_data`, файл
+`/app/backend/data/webui.db`, ключ `openai.api_keys`). Перевыпуск или отзыв
+ломают web-ui: auth-provider старый ключ уже не принимает, а web-ui продолжает
+слать свой и получает 401 на каждый запрос к LLM.
 
 ## Сервисный ключ web-ui
 
 ```bash
-make key-add NAME=webui        # показать значение
-# вставить значение в .env: WEBUI_SERVICE_KEY=<значение>
-make up                        # пересоздать web-ui с новым значением
+make key-rotate NAME=webui     # новое значение V (показывается один раз)
+# 1) .env: WEBUI_SERVICE_KEY=V   — seed для ЧИСТОГО тома
+# 2) БД: значение в админке (Admin → Settings → External Connections)
+#    или командой ниже
+make up                        # пересоздать web-ui
 ```
 
-Значение в `.env` и в `keys.acl` — одно и то же; при `key-rotate NAME=webui`
-или `key-rm NAME=webui` обновите и `.env`, и пересоздайте web-ui (`make up`).
+Почему нужен шаг 2: Open WebUI при старте дописывает в БД только **отсутствующие**
+ключи — «Existing DB values take precedence over defaults»
+(`open_webui/models/config.py`, `seed_defaults`), а читает через `Config.get_many`:
+строка БД, и лишь если её нет — значение из env (`ENABLE_PERSISTENT_CONFIG`
+по умолчанию `True`, `open_webui/config.py`). Пока строка `openai.api_keys` в БД
+есть, правка `.env` на боевой ключ **не влияет**: `.env` определяет только то,
+что попадёт в БД при первом старте на пустом томе. Проверено 2026-12-10: в `.env`
+лежало одно значение, в БД — другое, работал вариант из БД. Отсюда же мина:
+пересоздание тома `webui_data` молча вернёт ключ из `.env`.
+
+Обновить значение в БД, не открывая админку (ведущий пробел — чтобы значение не
+ушло в history shell'а):
+
+```bash
+ podman exec -e NEWKEY="<V>" halogen-web-ui python -c 'import os,json,sqlite3;c=sqlite3.connect("/app/backend/data/webui.db");c.execute("update config set value=? where key=?",(json.dumps([os.environ["NEWKEY"]]),"openai.api_keys"));c.commit();print("ok")'
+```
+
+Проверка после перевыпуска: чат отвечает; `make logs` у web-ui без 401 на
+обращениях к LLM; запрос со старым ключом → 401.
+
+`WEBUI_SECRET_KEY` (подпись JWT сессий Open WebUI) не должен попадать ни в
+`keys.acl`, ни в `openai.api_keys`. Случай 2026-12-10: в БД в `openai.api_keys`
+оказалось значение `WEBUI_SECRET_KEY`, и auth-provider его принимал — то есть
+секрет подписи сессий играл роль ключа LLM, а утечка «ключа для чата» дала бы
+подделку сессий WebUI, включая админские. При смене `WEBUI_SECRET_KEY` все
+активные сессии Open WebUI протухают (разлогинивает всех).
 
 ## Выдача ключа агенту (ноутбук через WireGuard)
 

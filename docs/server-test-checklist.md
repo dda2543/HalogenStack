@@ -528,7 +528,10 @@ FAIL'ами, инверсия проверок RAM-only → дисковый к�
       новый из вывода → 200 (auth-provider перечитывает `keys.acl` по mtime,
       рестарт не нужен). Сама команда проверена 2026-10-28 на `webui`; цикл
       401→200 на агентском ключе — **ещё не проверялось**. Напоминание: после
-      перевыпуска `webui` править `.env` и `make up` (`admin-keys.md`).
+      перевыпуска `webui` править `.env`, делать `make up` **и обновлять значение
+      в БД Open WebUI** (`openai.api_keys` в `/app/backend/data/webui.db`): строка
+      БД главнее значения из env, иначе web-ui продолжит слать старый ключ и
+      получит 401 (`admin-keys.md`, проверено 2026-12-10).
 - [ ] whitelist: `make whitelist-add DOMAIN=php.net` → тесты из
       `admin-whitelist.md` (200 html / картинка отклонена / не-whitelist отклонён);
       `make whitelist-rm DOMAIN=php.net` → php.net снова отклонён.
@@ -621,10 +624,10 @@ FAIL'ами, инверсия проверок RAM-only → дисковый к�
 - [ ] SSE сквозь WAF: чат в WebUI через `https://ai.dda2543.ru` (запись в hosts
       на WG-пире) отвечает стримингом — чанки постепенно, не пачкой.
 - [ ] Ложные срабатывания CRS разобраны
-      (`podman logs --since 1h halogen-waf 2>&1 | grep -iE 'waf|coraza'`; греп по
-      `waf` — логгер модуля называется `http.handlers.waf`, по `coraza` было бы
-      пусто и при исправном логгере) на сценариях
-      «вход + чат + загрузка файла», `SecRuleEngine` переключён `DetectionOnly` →
+      слепок лога и грепы из `admin-waf-preflight.md` §8 (не `make public-logs |
+      …` — там follow, и пайп через `sort`/`uniq` висит вечно; грепы обязаны быть
+      с `-a`), на сценариях «вход + чат + загрузка файла» счёт `949110` по
+      штатным путям = 0; `SecRuleEngine` переключён `DetectionOnly` →
       `On`, WebUI продолжает работать (вход, чат, загрузка файла).
 - [ ] откат проверен: `make public-down` + `make up` возвращают фазу 1, self-signed
       каталог удалён, 443 свободен.

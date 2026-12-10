@@ -232,25 +232,59 @@ curl -s -H "Authorization: Bearer <ключ>" http://10.80.0.1:8731/v1/models   
 В `config/caddy/Caddyfile.waf` стоит `SecRuleEngine DetectionOnly`: правила
 срабатывают и пишутся в лог, запрос проходит. Порядок:
 
+Слепок лога **обязателен**: `make public-logs` = `podman logs --tail=100 -f`
+(follow, не завершается), и любой пайп через `sort`/`uniq` висит на нём вечно,
+потому что те ждут EOF. Поймано 2026-12-10 на живой проверке.
+
 ```bash
-make public-logs | grep -iE 'waf|coraza'   # на реальном прогоне: вход, чат, загрузка файла
+podman logs --since 20m halogen-waf > /tmp/waf-now.log 2>&1
+
+# какие правила били (кавычки в JSON экранированы: [id "930100"] не ищется)
+grep -a 'Coraza: Warning' /tmp/waf-now.log \
+  | sed -E 's/.*\[id \\"([0-9]+)\\".*\[msg \\"([^\\]*).*/\1 \2/' | sort | uniq -c | sort -rn
+
+# что было бы ОТКЛОНЕНО при On — только это и считается (порог CRS = 5, очку
+# дают только critical-правила; 90010/90011/90020 — notice, 0 очков)
+grep -a '949110' /tmp/waf-now.log | grep -oE '\[uri \\"[^\\]*' | sort | uniq -c
+
+# по каким аргументам матчилось — имена полей и значения
+grep -aoE '\[data \\"[^\\]*' /tmp/waf-now.log | sort | uniq -c | sort -rn | head
 ```
 
-Грепать надо по **`waf`**, а не по `coraza`: модуль прогоняет срабатывания через
-zap-логгер Caddy, имя логгера — id модуля, то есть в JSON-логе это
-`http.handlers.waf` (исходники `coraza-caddy`, `coraza.go`). Прежняя строка
-`grep -i coraza` дала бы пусто при исправном логгере. Рядом: `SecDebugLogLevel`
-без `log { level DEBUG }` в глобальном блоке молчит (уровень Coraza режется
-логи Caddy), а audit-лог Coraza пишет сама, мимо логгера.
+Все грепы по логу waf — с **`-a`**: GNU grep считает файл бинарным (в теле
+запроса бывают NUL/нечитаемое, например из загруженного файла) и без `-a` с `-o`
+молчит, хотя `file` честно скажет «UTF-8 text» — он сэмплирует начало.
 
-Собрать срабатывания именно на наших сценариях (вход в WebUI, длинный чат с
-JSON-телом, загрузка файла, SSE), выписать id правил. Типовые ложные
-срабатывания здесь — большие JSON-тела и заголовки WebUI. Отключают точечно,
-в блоке `seclang` **после** `Include /etc/coraza/rules/*.conf`:
+Грепать надо по **`Coraza: Warning`** / по `waf`, а не по `coraza`: модуль
+прогоняет срабатывания через zap-логгер Caddy, имя логгера — id модуля, то есть
+в JSON-логе это `http.handlers.waf` (исходники `coraza-caddy`, `coraza.go`).
+Рядом: `SecDebugLogLevel` без `log { level DEBUG }` в глобальном блоке молчит
+(уровень Coraza режется логи Caddy), а audit-лог Coraza пишет сама, мимо
+логгера. Шум `key not found in collection, returning the original text`
+(3 `warn` на каждый запрос, `ARGS:_charset_` и `TX:943110/943120_matched_var_name`)
+безвреден; уровень логгера на ERROR не поднимать — вместе с шумом уедет `949110`.
+
+Собранное на живом трафике 2026-12-10 (вход + чат + админка WebUI): **у самого
+чата срабатываний нет**, падают только админ-вызовы.
+
+| что | правило | почему |
+|---|---|---|
+| `POST /openai/verify`, `/openai/config/update` | 930120 «OS File Access Attempt» | имя поля `forward_cookies` содержит `.forward` (файл пересылки почты `~/.forward` из `restricted-files.data`); точка в JSON-пути — разделитель, поэтому `json.config.forward_cookies` содержит подстроку `.forward`. Матчится **имя** (`ARGS_NAMES`), не значение; поле дефолтное (`open_webui/routers/configs.py`, `forward_cookies: bool = False`) и едет в каждом сохранении соединения → FP структурный |
+| `POST /openai/verify` с IP в поле URL | 931100 «RFI: URL Parameter using IP Address» | `ARGS:json.url = http://<адрес>:8731/v1`. Боевой URL соединения — `http://reverse-proxy:8080/v1`, IP в штатной конфигурации там неоткуда → правило не трогать |
+| `POST /api/v1/auths/signup/user/update` | 932235, 932260, 930120, 934170, 941130, 941170 (score 30) | `ARGS:json.profile_image_url = data:image/png;base64,…`; дефолтный аватар тоже base64 → при `On` падает любое сохранение профиля |
+
+Лечить **снятием цели, а не правила**: с `SecRuleRemoveById 930120` уедет детект
+path traversal на публичном чате, ради которого CRS тут и стоит. В блоке
+`directives` **после** `Include` CRS:
 
 ```
-SecRuleRemoveById 920270 941100
+SecRuleUpdateTargetById 930120 "!ARGS_NAMES:/(^|\.)forward_cookies$/"
 ```
+
+Поддержка `SecRuleUpdateTargetById` (и синтаксис регулярки) в coraza-caddy
+v2.6.2 **не проверена**: после правки — `make waf-validate`, затем живой клик
+Verify и повторный греп `930120` → ожидаем 0. `SecRuleRemoveById` остаётся
+крайним средством для случаев, где аргумент не опознаётся.
 
 Только после этого менять `DetectionOnly` → `On`, переподнимать
 (`make public-up …` теми же аргументами) и заново проверить вход, чат и загрузку

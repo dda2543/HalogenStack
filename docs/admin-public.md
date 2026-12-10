@@ -92,14 +92,52 @@ make cert-renew     # certbot renew + podman restart halogen-waf
 `docs/admin-waf-preflight.md` §8 (одно место на факт); здесь — только то, что
 отличает наружный прогон.
 
-**IP клиента на waf недоступен.** В логе Coraza `[client "…"]` равен адресу
-самого контейнера waf в сети `public` (замер 2026-12-10: waf `10.89.3.216`,
-reverse-proxy `10.89.3.217`), потому что публикация портов в rootless podman
-переписывает источник соединения до того, как его увидит Caddy: `ss` на хосте
-честно показывает пира, контейнер видит себя. Следствия: `X-Forwarded-For` и
-`server_trusted_proxies` не при чём (перед waf никого нет, кто мог бы его
-поставить), правил по подсети клиента не будет, и лог waf не атрибутирует
-атаки — «кто долбит» из него не читается. Вопрос за человеком — 7.6.
+**IP клиента на waf недоступен — принято как третье ограничение изоляции**
+(после GPU-проброса и `ipc: host`; решение человека 2026-12-10, закрывает вопрос
+7.6). В логе Coraza `[client "…"]` равен адресу самого контейнера waf в сети
+`public` (замер 2026-12-10: waf `10.89.3.216`, reverse-proxy `10.89.3.217`),
+потому что публикация портов в rootless podman переписывает источник соединения
+до того, как его увидит Caddy: `ss` на хосте честно показывает пира, контейнер
+видит себя. `X-Forwarded-For` и `server_trusted_proxies` не при чём — перед waf
+никого нет, кто мог бы его поставить. Сетевой драйвер и способ публикации не
+меняем: разбор альтернатив (pasta, rootful, `network_mode: host`, PROXY protocol)
+и цена каждого — `/notes/questions.md` §7.6.
+
+Что из этого следует и где вместо этого работать с адресом:
+
+- лог waf не отвечает на «кто долбит», правил по подсети/гео на waf не построить,
+  и **любая директива «по IP» здесь врёт**: весь мир выглядит как один адрес
+  (`SecRule REMOTE_ADDR …`, allowlist по подсети, rate-limit по клиенту);
+- **фильтрация по IP — там, где адрес честный, то есть до rootlessport**: на
+  роутере (`/ip firewall address-list` + `action=add address-list=… timeout=` —
+  динамический бан по признаку) и в `nftables` хоста в цепочке `prerouting`.
+  Оба видят настоящий адрес клиента: `dst-nat` роутера источник не меняет, а
+  masquerade по умолчанию висит на `out-interface=ether1-WAN` и на forward
+  WAN→vlan20 не действует (проверить при открытии WAN: `ip firewall nat print`,
+  `tool torch interface=vlan20` под `curl` снаружи);
+- **атрибуция — хостовым nft-логом, включается по требованию** (правило volatile,
+  юнит не заводим — автоподъёма нет по решению 2026-12-02):
+
+  ```bash
+  sudo nft add table inet waflog
+  sudo nft add chain inet waflog pre '{ type filter hook prerouting priority -100; policy accept; }'
+  sudo nft add rule inet waflog pre iifname "wg0" ct state new tcp dport 443 limit rate 20/second log prefix "WAF443 "
+  journalctl -k -g WAF443
+  ```
+
+  Проверено 2026-12-10: `IN=wg0 SRC=10.80.0.2 … SYN`. Приоритет обязан быть
+  **больше `-200`**: `-200` — это хук conntrack, и раньше него пакет ещё не
+  классифицирован, поэтому `ct state new` не сработает никогда (матчится только
+  `ct state invalid`). Даёт «кто и когда подключался», включая брутфорс логина
+  Open WebUI; связка «запрос ↔ IP» — только корреляцией `SPT`/времени с `ts`
+  лога waf. Для боевого пути `iifname` — интерфейс WAN/VLAN, а не `wg0`.
+- **MFA в Open WebUI не включать, пока атрибуция слепая**: `routers/mfa.py`
+  берёт `RateLimiter(limit=100, window=900)` по `request.client.host`, а он у
+  всех публичных пользователей один — 100 попыток на 15 минут делят все, и
+  оживший пользователь или перебор блокируют вход всем. Лимитер входа по паролю
+  (`routers/auths.py`) привязан к email и от слепой атрибуции не страдает;
+  constant-адрес виден и в аудит-логе Open WebUI (`utils/audit.py` пишет
+  `source_ip=request.client.host`).
 
 Порог тела запроса — 20 МБ (`SecRequestBodyLimit`): больше — отклоняется. Если
 в WebUI нужны загрузки крупнее, поднять и здесь, и в ограничениях web-ui.

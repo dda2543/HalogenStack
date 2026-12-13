@@ -1,0 +1,488 @@
+# Каталог метрик halogen-стека
+
+Документ для **агента мониторинга** (репозиторий `dda2543/monitoring`): по нему
+пишется дашборд `json/projects/halogen.json`. Сам дашборд здесь не пишется —
+панель допускается только по метрике, подтверждённой живой инвентаризацией
+`scripts/metrics-inventory.mjs` по рабочей VM (правило их репозитория,
+`docs/admin-monitoring.md` §12).
+
+Источники каталога: снимок имён из живой VictoriaMetrics
+`/notes/reports/metrics-shipped-2026-12-13/` (снят 2026-12-13, 685 уникальных
+имён), снимок со стороны коллектора `/notes/names/names/`, пороги —
+`monitoring/alerts.yml`, состав целей и лейблы — `monitoring/prometheus.yml.in`,
+модули проб — `monitoring/blackbox.yml`, смысл метрик движка —
+`/docs/halogen-flash-server/docs/codex.md` (раздел Observability).
+
+## 1. Как читать каталог
+
+**Статусы.**
+
+- `подтв.` — метрика **подтверждена в VM 2026-12-13**: имя реально лежит в
+  снимке приёмника. Только этот статус даёт право ставить панель.
+- `ожидается tNN` — имя из нашей кодовой базы, которого в снимке 2026-12-13 ещё
+  нет (новые метрики t02a и t03, серверный прогон не выполнен). Панель по такому
+  имени не ставится до пересъёма.
+- `не подтверждена` — имя есть в наших скриптах, но его нет **ни в одном**
+  снимке 2026-12-13: источник не развёрнут.
+
+**Имена.** У метрик движка имя содержит двоеточие (`halogen:`, `llamacpp:`) —
+это часть имени, а не синтаксис PromQL; в запросе оно пишется как есть
+(`monitoring/alerts.yml`, `/docs/halogen-flash-server/docs/codex.md`).
+Прочие источники (node-exporter, blackbox, сам коллектор, auth-provider) —
+обычные имена с подчёркиваниями.
+
+**Типы.** Справочник апстрима TYPE-строк не печатает, поэтому тип указан по
+суффиксу `_total` (счётчик) и по формулировке таблицы метрик; для наших
+textfile-скриптов и auth-provider тип взят из `# TYPE` в самих скриптах
+(`scripts/mon-gpu-textfile.sh`, `scripts/mon-containers-textfile.sh`,
+`scripts/mon-wg-textfile.sh`, `auth-provider/server.js`). При живой
+инвентаризации типы стоит сверить с `# TYPE` живого скрейка.
+
+**Лейблы.** Во всех примерах PromQL фильтр `{cluster="halogen"}` опущен для
+читаемости — **в панели он обязателен всегда** (§2). Кроме него у всех серий
+есть `job` и `instance` (значения — в шапках групп). Прочие лейблы (`phase`,
+версия TLS, `name`, `mountpoint`, `device`) в снимке не снимались — состав
+сверяется живой инвентаризацией.
+
+**Запросы.** В колонке «Запрос» сравнения (`> 0.95`, `< 0.10`) — примеры для
+панели, а не алерты: канон порогов — `monitoring/alerts.yml` (§11 п. 6).
+
+**Режим скрейка.** `scrape_interval: 30s`, `external_labels: cluster: halogen`
+(`monitoring/prometheus.yml.in`). Ретенция коллектора — 2 суток
+(`compose.monitoring.yaml`, флаг `--storage.tsdb.retention.time`), приёмник —
+VictoriaMetrics на `monitoring.dda.srv`: по их репозиторию ретеншен 90 суток
+(`docs/admin-monitoring.md` §6.1), но фактическое значение на этом Pi не сверено
+— оно лежит в их `deploy/host.env.local` (`docs/admin-monitoring.md` §11).
+
+## 2. `cluster="halogen"` — приёмник общий, лейбл обязателен
+
+VM на `monitoring.dda.srv` **одна на два стенда**: в той же базе лежат серии их
+собственных целей. Замер `count by (job)({job=~".+"})` без фильтра по cluster
+(снимок 2026-12-13): `grafana` (7025 серий), `victoria-metrics` (1469),
+`victorialogs` (503), `blackbox` (66), `probe_tcp_components` (45). Наши цели
+отличаются ровно лейблом `cluster="halogen"`:
+
+| `job` | `instance` | серий в снимке |
+|---|---|---|
+| `halogen` | `halogen-flash-server:8731` | 48 |
+| `node` | `mon-node-exporter:9100` | 1559 |
+| `blackbox-lan` | `http://<LAN_IP>:8731/healthz` | 23 |
+| `blackbox-public` | `https://<LAN_IP>:443/` | 30 |
+| `collector` | `localhost:9090` | 896 |
+| `auth` | `internal-auth-provider:9000` | ожидается t02a |
+
+Значения `instance` для blackbox ставит relabel — это URL цели пробы
+(`monitoring/prometheus.yml.in`).
+
+Следствия для дашборда:
+
+- **каждый** запрос панели обязан носить `cluster="halogen"`, иначе в график
+  поедат серии их стенда — визуально это выглядит как «данные есть, но странные»;
+- их собственный `blackbox` (66 серий) и `probe_tcp_components` — **не наши
+  пробы**: наши две пробы живут в джобах `blackbox-lan` и `blackbox-public`;
+- `up` без фильтра по cluster покажет чужие цели как «наши упавшие/живые».
+
+## 3. Группа 1 — движок: KV-пул, очереди, производительность
+
+`job="halogen"`, `instance="halogen-flash-server:8731"`. Источник — штатный
+`GET /metrics` движка, «always on, no flag»
+(`/docs/halogen-flash-server/docs/api.md`, таблица в
+`/docs/halogen-flash-server/docs/codex.md`). Все строки — `подтв. 2026-12-13`.
+
+### 3.1 KV-пул
+
+| Метрика | Тип | Единицы | Что читать | Запрос | Правило |
+|---|---|---|---|---|---|
+| `halogen:kv_pool_waiting_for_room` | gauge | запросов | ждут места в пуле — точный признак вопроса 7.2 (`was shortened` в логе — следствие, это причина) | `halogen:kv_pool_waiting_for_room > 0` | `KVPoolWaitingForRoom` |
+| `llamacpp:kv_cache_usage_ratio` | gauge | доля **0…1** | занятость пула по отчёту движка; шкала 0…1 подтверждена 2026-12-13 (`0.6826171875` при занятом пуле) | `llamacpp:kv_cache_usage_ratio > 0.95` | `KVPoolNearFull` |
+| `llamacpp:kv_cache_tokens` | gauge | позиции | сколько позиций держит движок, по его собственному отчёту | `llamacpp:kv_cache_tokens` | — |
+| `halogen:kv_pool_positions` | gauge | позиции | позиции пула по отчёту front end (в паре со следующей строкой) | `halogen:kv_pool_positions` | — |
+| `halogen:kv_pool_reserved_tokens` | gauge | токены | резерв front end в пуле (`/docs/halogen-flash-server/docs/codex.md`) | `halogen:kv_pool_reserved_tokens` | — |
+| `halogen:gpu_queues_evicted_seconds_total` | counter | секунды | драйвер держал GPU-очереди выгруженными (reclaim/compaction) — признак вопроса 7.5 | `increase(halogen:gpu_queues_evicted_seconds_total[1h]) > 1` | `GpuQueuesEvicted` |
+
+### 3.2 Очереди и живость
+
+| Метрика | Тип | Единицы | Что читать | Запрос | Правило |
+|---|---|---|---|---|---|
+| `halogen:engine_up` | gauge | 0/1 | жив ли сам движок (front end может отвечать, движок — нет) | `halogen:engine_up == 0` | `HalogenEngineDown` |
+| `halogen:queue_wait_longest_seconds` | gauge | секунды | самое длинное ожидание слота сейчас (слотов `HALOGEN_KV_SLOTS=4`) | `halogen:queue_wait_longest_seconds > 60` | `HalogenQueueWaitLong` |
+| `halogen:queue_gave_up_total` | counter | запросов | ушли из очереди (клиент ушёл или `HALOGEN_QUEUE_TIMEOUT`) | `increase(halogen:queue_gave_up_total[15m]) > 0` | `HalogenQueueGaveUp` |
+| `halogen:queue_waited_total` | counter | запросов | ждали слота ≥ 1 с | `increase(halogen:queue_waited_total[15m])` | — |
+| `halogen:queue_wait_seconds_total` | counter | секунды | суммарное время ожидания | `rate(halogen:queue_wait_seconds_total[15m])` | — |
+| `llamacpp:requests_processing` | gauge | запросов | обрабатывается прямо сейчас | `llamacpp:requests_processing` | — |
+| `llamacpp:requests_deferred` | gauge | запросов | отложено (очередь движка) | `llamacpp:requests_deferred` | — |
+| `halogen:busy_for_seconds` | gauge | секунды | как давно идёт самый старый запрос — ловит зависший ход | `halogen:busy_for_seconds > 600` | — |
+| `halogen:build_info` | gauge (info) | — | версия сборки; состав лейблов по живому скрейку не сверялся | `halogen:build_info` | — |
+
+### 3.3 Производительность и счётчики запросов
+
+| Метрика | Тип | Единицы | Что читать | Запрос |
+|---|---|---|---|---|
+| `halogen:requests_total` | counter | запросов | запросы к API | `rate(halogen:requests_total[15m])` |
+| `llamacpp:prompt_tokens_total` | counter | токены | обработано на prefill | `rate(llamacpp:prompt_tokens_total[15m])` |
+| `llamacpp:tokens_predicted_total` | counter | токены | сгенерировано | `rate(llamacpp:tokens_predicted_total[15m])` |
+| `llamacpp:prompt_seconds_total` | counter | секунды | время prefill | `rate(llamacpp:prompt_seconds_total[15m])` |
+| `llamacpp:tokens_predicted_seconds_total` | counter | секунды | время генерации | `rate(llamacpp:tokens_predicted_seconds_total[15m])` |
+| `llamacpp:prompt_tokens_seconds` | gauge | токенов/с | **уже готовая скорость** за время между скрейками — `rate()` к ней применять нельзя (§10.7) | `llamacpp:prompt_tokens_seconds` |
+| `llamacpp:predicted_tokens_seconds` | gauge | токенов/с | то же для генерации (медиана боёвых замеров — 76.9 t/s на 0.20.4, 82.5 на 0.21.0, `docs/observations-halogen-2026-11.md`) | `llamacpp:predicted_tokens_seconds` |
+| `halogen:draft_tokens_total` | counter | токены | предложения draft-головы и prompt-lookup-цепочек | `rate(halogen:draft_tokens_total[15m])` |
+| `halogen:draft_tokens_accepted_total` | counter | токены | принято черновиков | `rate(halogen:draft_tokens_accepted_total[15m])` |
+| `halogen:draft_list_tokens_total` | counter | токены | **не описано апстримом** (есть в живом скрейке 0.21.0) | `rate(halogen:draft_list_tokens_total[15m])` |
+| `halogen:draft_list_misses_total` | counter | раз | **не описано апстримом** | `rate(halogen:draft_list_misses_total[15m])` |
+| `halogen:structured_requests_total` | counter | запросов | запросы со structured output | `rate(halogen:structured_requests_total[15m])` |
+| `halogen:strict_tool_requests_total` | counter | запросов | **не описано апстримом** | `rate(halogen:strict_tool_requests_total[15m])` |
+| `halogen:strict_tools_unenforced_total` | counter | запросов | strict tools не обеспечен (`/docs/halogen-flash-server/docs/codex.md`) | `rate(halogen:strict_tools_unenforced_total[15m])` |
+
+## 4. Группа 2 — prompt-кэш
+
+`job="halogen"`. Все строки — `подтв. 2026-12-13`. Дисковый слой включён
+намеренно и является принятым решением (`CLAUDE.md` §1.2,
+`docs/admin-cache-disk.md`): `HALOGEN_CACHE_DIR=/cache`,
+`HALOGEN_CACHE_DISK_GIB=640`, `HALOGEN_CACHE_PRUNE_OLD=1`.
+
+### 4.1 Дисковый слой
+
+| Метрика | Тип | Единицы | Что читать | Запрос | Правило |
+|---|---|---|---|---|---|
+| `halogen:cache_disk_enabled` | gauge | 0/1 | **единственное надёжное доказательство**, что диск принят движком: ФС без direct I/O отвергается молча, и кэш остаётся в RAM | `halogen:cache_disk_enabled == 0` | `CacheDiskTierOff` |
+| `halogen:cache_disk_bytes` | gauge | байты | сколько занимает поддерево текущей конфигурации | `halogen:cache_disk_bytes > 0.95 * halogen:cache_disk_budget_bytes` | `CacheDiskNearBudget` |
+| `halogen:cache_disk_budget_bytes` | gauge | байты | лимит `HALOGEN_CACHE_DISK_GIB=640` (638.47 GiB из 640 зафиксировано 2026-12-02 — штатно, `docs/observations-halogen-2026-11.md`) | `halogen:cache_disk_budget_bytes` | — |
+| `halogen:cache_disk_hits_total` | counter | попаданий | возобновления с диска | `rate(halogen:cache_disk_hits_total[15m])` | — |
+| `halogen:cache_disk_cut_back_total` | counter | раз | диск подрезал файлы разговора вместо второй копии | `rate(halogen:cache_disk_cut_back_total[1h])` | — |
+| `halogen:cache_stats_age_seconds` | gauge | секунды | возраст чисел кэша: скрейк не вешает занятый движок, числа обновляются в фоне | `halogen:cache_stats_age_seconds > 300` | `CacheStatsStale` |
+
+### 4.2 RAM-слой, вытеснения, экономия
+
+| Метрика | Тип | Единицы | Что читать | Запрос | Правило |
+|---|---|---|---|---|---|
+| `halogen:cache_evicted_total` | counter | записей | вытеснено записей; при дисковом слое это в первую очередь cap записей, а не нехватка RAM | `increase(halogen:cache_evicted_total[30m]) > 10` | `PromptCacheEvictions` |
+| `halogen:cache_entries` | gauge | записей | сколько записей держится; cap выводится из ветвлений — `слоты × (3 + 2 × ветвления)`, при `HALOGEN_CACHE_BRANCHES=3` = 36 (`CLAUDE.md` §1.2) | `halogen:cache_entries` | — |
+| `halogen:cache_bytes` | gauge | байты | размер кэша | `halogen:cache_bytes` | — |
+| `halogen:cache_hits_total` | counter | попаданий | доля попаданий: `rate(cache_hits)/(rate(cache_hits)+rate(cache_misses))` | `rate(halogen:cache_hits_total[15m]) / (rate(halogen:cache_hits_total[15m]) + rate(halogen:cache_misses_total[15m]))` | — |
+| `halogen:cache_misses_total` | counter | промахов | то же знаменателем | `rate(halogen:cache_misses_total[15m])` | — |
+| `halogen:cache_prompt_tokens_saved_total` | counter | токены | токены prefill, которых не было благодаря кэшу | `rate(halogen:cache_prompt_tokens_saved_total[15m])` | — |
+| `halogen:prompt_tokens_cached_total` | counter | токены | закэшированная доля промптов запросов | `rate(halogen:prompt_tokens_cached_total[15m])` | — |
+| `halogen:cache_last_message_rewrites_total` | counter | запросов | клиент переписывает/выбрасывает хвост прошлого сообщения — признак «каждый ход холодный хвост» | `rate(halogen:cache_last_message_rewrites_total[1h])` | — |
+
+## 5. Группа 3 — хост
+
+`job="node"`, `instance="mon-node-exporter:9100"`. В снимке 2026-12-13 у этой
+джобы **306 имён** — ниже только ядро, нужное панелям; полный перечень —
+`/notes/reports/metrics-shipped-2026-12-13/names-node.txt`. Все строки §5.1–5.2
+— `подтв. 2026-12-13`.
+
+### 5.1 Память и разделы (то, на чём пороги)
+
+| Метрика | Тип | Единицы | Что читать | Запрос | Правило |
+|---|---|---|---|---|---|
+| `node_memory_MemAvailable_bytes` | gauge | байты | запас под рост KV-пула считается отсюда | `node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10` | `HostMemLow` |
+| `node_memory_MemTotal_bytes` | gauge | байты | бюджет хоста (на сервере 122 GiB — `docs/observations-host-2026-11.md`) | — | — |
+| `node_filesystem_avail_bytes` | gauge | байты | свободное место; **обязателен фильтр по `mountpoint`** — `/` и `/srv/halogen-cache` | `node_filesystem_avail_bytes{mountpoint="/srv/halogen-cache"} / node_filesystem_size_bytes{mountpoint="/srv/halogen-cache"} < 0.10` | `CacheDiskSpaceLow` |
+| `node_filesystem_size_bytes` | gauge | байты | размер раздела (знаменатель тех же порогов) | `node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.15` | `RootDiskSpaceLow` |
+
+### 5.2 Прочее подтверждённое ядро
+
+| Метрика | Тип | Единицы | Что читать | Запрос |
+|---|---|---|---|---|
+| `node_load1`, `node_load5`, `node_load15` | gauge | задачи | загрузка в целом | `node_load1` |
+| `node_cpu_seconds_total` | counter | секунды | доля CPU: `1 - avg(rate(...{mode="idle"}[5m]))` | `1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m]))` |
+| `node_pressure_cpu_waiting_seconds_total` | counter | секунды | PSI: ожидание CPU | `rate(node_pressure_cpu_waiting_seconds_total[5m])` |
+| `node_pressure_memory_waiting_seconds_total` | counter | секунды | PSI: ожидание памяти | `rate(node_pressure_memory_waiting_seconds_total[5m])` |
+| `node_pressure_io_stalled_seconds_total` | counter | секунды | PSI: I/O без прогресса | `rate(node_pressure_io_stalled_seconds_total[5m])` |
+| `node_disk_read_bytes_total`, `node_disk_written_bytes_total` | counter | байты | активность диска prompt-кэша (`nvme0n1`) | `rate(node_disk_written_bytes_total[5m])` |
+| `node_disk_io_time_seconds_total` | counter | секунды | занятость диска | `rate(node_disk_io_time_seconds_total[5m])` |
+| `node_network_receive_bytes_total`, `node_network_transmit_bytes_total` | counter | байты | трафик; **фильтр по `device`** (`enp195s0`, `wg0`) | `rate(node_network_receive_bytes_total{device="wg0"}[5m])` |
+| `node_network_up`, `node_network_carrier` | gauge | 0/1 | линк — история 2026-11-13 (сервер стоял на Wi-Fi) читается здесь | `node_network_up{device="enp195s0"} == 0` |
+| `node_vmstat_pswpout` | counter | страниц | своп — при нашем бюджете его быть не должно | `rate(node_vmstat_pswpout[5m]) > 0` |
+| `node_vmstat_oom_kill` | counter | раз | OOM-убийства (halogen ставит `oom_score_adj 500` и уходит первым) | `increase(node_vmstat_oom_kill[1h]) > 0` |
+| `node_filefd_allocated`, `node_filefd_maximum` | gauge | дескрипторы | исчерпание fd на хосте | `node_filefd_allocated / node_filefd_maximum > 0.8` |
+| `node_boot_time_seconds` | gauge | unixtime | аптайм хоста | `time() - node_boot_time_seconds` |
+| `node_uname_info` | gauge (info) | — | ядро/хост | `node_uname_info` |
+| `node_textfile_scrape_error` | gauge | 0/1 | textfile-файл не разобран; **свежесть не проверяет** (§10.9) | `node_textfile_scrape_error == 1` |
+
+### 5.3 textfile WG — `не подтверждена`
+
+Скрипт `scripts/mon-wg-textfile.sh` отдаёт три имени, но **ни одного из них нет
+ни в снимке VM, ни в снимке коллектора 2026-12-13**: root-крон (`cron.d`,
+шапка скрипта) на сервере не поднят, шаг опциональный
+(`docs/admin-monitoring.md` §6 п. 5). Панель по ним не ставится.
+
+| Метрика | Тип | Единицы | Что читать | Запрос | Правило |
+|---|---|---|---|---|---|
+| `halogen_wg_peers_stale` | gauge | пиров | пир без свежего хендшейка (порог `STALE_AFTER=180` с) — путь агентов мёртв | `halogen_wg_peers_stale > 0` | `WgPeersStale` |
+| `halogen_wg_peers_total` | gauge | пиров | пиров на интерфейсе (постановка t04 это имя не называла) | `halogen_wg_peers_total` | — |
+| `halogen_wg_oldest_handshake_seconds` | gauge | unixtime | самый старый хендшейк; 0 = пир ни разу не здоровался | `halogen_wg_oldest_handshake_seconds` | — |
+
+### 5.4 textfile GPU и контейнеры — `ожидается t03`
+
+Имена из `# TYPE` наших скриптов; в снимке 2026-12-13 их **нет** — кроны t03 не
+подняты (`/notes/entrypoint.md`, п. 2). После подъёма крона переснять.
+
+| Метрика | Тип | Единицы | Что читать | Запрос | Правило |
+|---|---|---|---|---|---|
+| `halogen_gpu_busy_percent` | gauge | % 0…100 | загрузка GPU из sysfs amdgpu, без третьего проброса устройств | `halogen_gpu_busy_percent` | `GpuMetricsMissing` (через `absent()`) |
+| `halogen_gpu_vram_used_bytes` | gauge | байты | VRAM занята | `halogen_gpu_vram_used_bytes / (halogen_gpu_vram_total_bytes > 0) > 0.95` | `GpuVramNearFull` |
+| `halogen_gpu_vram_total_bytes` | gauge | байты | VRAM всего (Strix Halo — разделяемая, поэтому в правиле фильтр `> 0`) | — | `GpuVramNearFull` |
+| `halogen_container_up{name="…"}` | gauge | 0/1 | «стек жив» одной панелью: 9 контейнеров, включая waf и squid, до которых коллектор не дотянется | `halogen_container_up == 0` | `StackContainerDown` |
+
+Значения `name` — из `scripts/mon-containers-textfile.sh` (состав стека по
+`container_name` в compose-файлах). Для `halogen-mon-*` правило можно смягчить
+фильтром `{name!~"halogen-mon-.*"}`.
+
+## 6. Группа 4 — проб (blackbox)
+
+Две пробы, два `job`: `blackbox-lan` (`instance="http://<LAN_IP>:8731/healthz"`,
+модуль `http_2xx_halogen`) и `blackbox-public`
+(`instance="https://<LAN_IP>:443/"`, модуль `https_2xx_public` с публичным
+`Host` и `insecure_skip_verify`) — `monitoring/blackbox.yml`.
+`probe_success = 1` **уже** означает «код из `valid_status_codes`» (у LAN-модуля
+пустой список = любой 2xx, у публичного — 200/302/307), отдельная проверка
+«код не 403» не нужна.
+
+### 6.1 Обе пробы — `подтв. 2026-12-13`
+
+| Метрика | Тип | Единицы | Что читать | Запрос | Правило |
+|---|---|---|---|---|---|
+| `probe_success` | gauge | 0/1 | прошла ли проба (не путать с `up` — §10.3) | `probe_success == 0` | `ProbeFailed` |
+| `probe_http_status_code` | gauge | код | код ответа; **`probe_status_code` не бывает** — имя подтверждено перечислением 2026-12-13 | `probe_http_status_code` | — |
+| `probe_duration_seconds` | gauge | секунды | длительность пробы целиком | `probe_duration_seconds` | — |
+| `probe_http_duration_seconds` | gauge | секунды | длительность по фазам пробы (лейбл фазы — по живому скрейку) | `probe_http_duration_seconds` | — |
+| `probe_timeout_seconds` | gauge | секунды | таймаут модуля (15 с) | `probe_timeout_seconds` | — |
+| `probe_dns_lookup_time_seconds` | gauge | секунды | резолв имени цели | `probe_dns_lookup_time_seconds` | — |
+| `probe_http_redirects` | gauge | редиректов | `follow_redirects: false`, поэтому видно редирект на вход WebUI | `probe_http_redirects` | — |
+| `probe_http_ssl` | gauge | 0/1 | TLS применён | `probe_http_ssl` | — |
+| `probe_http_version` | gauge | версия | 1.1 от reverse-proxy, 2 от waf — **суммировать по имени нельзя** (§10.1) | `probe_http_version` | — |
+| `probe_http_content_length` | gauge | байты | размер тела ответа | `probe_http_content_length` | — |
+| `probe_http_uncompressed_body_length` | gauge | байты | размер без сжатия | `probe_http_uncompressed_body_length` | — |
+| `probe_ip_protocol` | gauge | версия | 4 (модули фиксируют `preferred_ip_protocol: ip4`) | `probe_ip_protocol` | — |
+| `probe_ip_addr_hash` | gauge | хэш | адрес цели хэшем — отличает один адрес цели от другого | `probe_ip_addr_hash` | — |
+| `probe_failed_due_to_regex` | gauge | 0/1 | тело не прошло regex (регуляров у наших модулей нет) | `probe_failed_due_to_regex` | — |
+
+### 6.2 Только публичная проба (`job="blackbox-public"`) — `подтв. 2026-12-13`
+
+TLS-метрик у LAN-пробы нет в принципе: там `http://`, а не `https://`.
+
+| Метрика | Тип | Единицы | Что читать | Запрос | Правило |
+|---|---|---|---|---|---|
+| `probe_ssl_earliest_cert_expiry` | gauge | unixtime | срок самого раннего сертификата в цепи; при `insecure_skip_verify` это **единственный** сигнал о сроке (§10.2) | `probe_ssl_earliest_cert_expiry - time() < 7 * 86400` | `CertExpiringSoon` |
+| `probe_ssl_last_chain_expiry_timestamp_seconds` | gauge | unixtime | срок последнего звена цепи; при пустой верифицированной цепи равно `-62135596800` — **правило обязано это отбрасывать** (§10.2) | `probe_ssl_last_chain_expiry_timestamp_seconds > 0` | — |
+| `probe_ssl_last_chain_info` | gauge (info) | — | сведения о последнем звене | `probe_ssl_last_chain_info` | — |
+| `probe_tls_version_info` | gauge (info) | — | версия TLS (имя версии — в лейбле по живому скрейку) | `probe_tls_version_info` | — |
+| `probe_tls_cipher_info` | gauge (info) | — | набор шифров | `probe_tls_cipher_info` | — |
+| `probe_tls_key_exchange_info` | gauge (info) | — | метод обмена ключами | `probe_tls_key_exchange_info` | — |
+| `probe_http_last_modified_timestamp_seconds` | gauge | unixtime | `Last-Modified` ответа (есть только у публичной пробы) | `probe_http_last_modified_timestamp_seconds` | — |
+
+## 7. Группа 5 — доставка remote_write
+
+`job="collector"`, `instance="localhost:9090"` — метрики самого коллектора
+(Prometheus 3.17.0). Смысл группы один: `monitoring.dda.srv лёг или принимает
+медленно, и метрики начинают теряться`. Ретенция коллектора — 2 суток, дольше —
+потеря. Все строки — `подтв. 2026-12-13`.
+
+| Метрика | Тип | Единицы | Что читать | Запрос | Правило |
+|---|---|---|---|---|---|
+| `prometheus_remote_storage_samples_pending` | gauge | сэмплов | очередь отправки; **в одиночку не читается** (§10.5) | `prometheus_remote_storage_samples_pending > 10000` | `RemoteWriteBacklog` |
+| `prometheus_remote_storage_samples_in_total` | counter | сэмплов | вошло в очередь отправки | `rate(prometheus_remote_storage_samples_in_total[5m])` | — |
+| `prometheus_remote_storage_samples_total` | counter | сэмплов | **отправлено** (метрики `…_sent_total` в 3.17.0 нет — §10.6) | `rate(prometheus_remote_storage_samples_total[5m])` | — |
+| `prometheus_remote_storage_samples_retried_total` | counter | сэмплов | повторные попытки — вместе с растущим `pending` это и есть авария | `increase(prometheus_remote_storage_samples_retried_total[15m]) > 0` | — |
+| `prometheus_remote_storage_samples_failed_total` | counter | сэмплов | отказы отправки; **`0` не означает «всё доставляется»** (§10.5) | `increase(prometheus_remote_storage_samples_failed_total[15m]) > 0` | — |
+| `prometheus_remote_storage_bytes_total` | counter | байты | объём отправки | `rate(prometheus_remote_storage_bytes_total[5m])` | — |
+| `prometheus_remote_storage_enqueue_retries_total` | counter | раз | очередь была полна при постановке | `increase(prometheus_remote_storage_enqueue_retries_total[15m])` | — |
+| `prometheus_remote_storage_max_samples_per_send` | gauge | сэмплов | `max_samples_per_send: 2000` (`monitoring/prometheus.yml.in`) | `prometheus_remote_storage_max_samples_per_send` | — |
+| `prometheus_remote_storage_highest_timestamp_in_seconds` | gauge | unixtime | самая свежая метка времени во входящем потоке | `time() - prometheus_remote_storage_highest_timestamp_in_seconds` | — |
+| `prometheus_remote_storage_queue_highest_sent_timestamp_seconds` | gauge | unixtime | самая свежая метка, ушедшая в приёмник — отставание доставки | `time() - prometheus_remote_storage_queue_highest_sent_timestamp_seconds` | — |
+
+Соседи в той же джобе (подтверждены снимком, для панелей не нужны):
+`prometheus_remote_storage_{histograms,exemplars}_{in_total,total,pending,
+retried_total,failed_total}`, `prometheus_remote_storage_metadata_*`,
+`prometheus_remote_storage_sent_batch_duration_seconds_{bucket,sum,count}`.
+Отдельная страховка конфигурации коллектора: `prometheus_config_last_reload_successful`
+(gauge 0/1) и `prometheus_config_last_reload_success_timestamp_seconds` (gauge
+unixtime) — `make mon-render` меняет конфиг, а reload виден только здесь.
+
+## 8. Группа 6 — auth-provider (t02a) и то, чего ещё нет
+
+### 8.1 `halogen_authz_*` — `ожидается t02a`
+
+`job="auth"`, `instance="internal-auth-provider:9000"`. Имена — из
+`auth-provider/server.js` (`# TYPE` там же). **В снимке 2026-12-13 их нет**:
+живой контейнер стоит на старом образе (`/metrics` → 404), поэтому и
+`up{job="auth"} = 0`. Лечение — пересборка образа и пересоздание сервиса
+(`/notes/reports/metrics-shipped-2026-12-13/summary.md`, п. «up{job="auth"} = 0»);
+после него — пересъём.
+
+| Метрика | Тип | Единицы | Что читать | Запрос | Правило |
+|---|---|---|---|---|---|
+| `halogen_authz_requests_total` | counter | решений | серии `decision="allow"` и `decision="deny"`; «агент получает 401» становится различимым: растёт `decision="deny"` (ключ не найден) или `keys_active=0` (файл нечитаем, fail-closed) | `rate(halogen_authz_requests_total{decision="deny"}[15m])` | — |
+| `halogen_authz_keys_active` | gauge | ключей | активных ключей в `keys.acl`; 0 при нечитаемом файле | `halogen_authz_keys_active == 0` | — |
+| `halogen_authz_keys_reloads_total` | counter | раз | перечитываний `keys.acl` (по mtime) | `increase(halogen_authz_keys_reloads_total[1h])` | — |
+| `halogen_authz_uptime_seconds` | gauge | секунды | аптайм процесса — рестарт-циклы видны как сброс в 0 | `halogen_authz_uptime_seconds` | — |
+| `up{job="auth"}` | gauge | 0/1 | жив ли сервис: forward_auth без ответа не пропускает ничего, то есть мёртв весь LLM API | `up{job="auth"} == 0` | `AuthProviderDown` |
+
+### 8.2 web-ui, squid, Caddy — имён не вводим
+
+У `web-ui`, `egress-proxy` (squid), `reverse-proxy` и `waf-firewall`
+собственных метрик в VM **нет**, и ни одного имени для них в каталоге нет
+намеренно: пробы web-ui/squid ждут решения о входе `mon-blackbox` в сети
+`internal`/`egress`, метрики Caddy требуют правки проверенных Caddyfile
+(модуль `http.handlers.metrics`) — оба решения за человеком
+(`docs/admin-monitoring.md` §9, `/notes/tasks/README.md`). Пустые панели по
+несуществующим метрикам — ровно тот дефект, против которого их правило
+приёмной стороны (§11).
+
+## 9. Служебные метрики скрейка (не группа панелей)
+
+Есть у **каждой** джобы, `подтв. 2026-12-13`. Нужны как «жив ли источник», а не
+как содержание панелей.
+
+| Метрика | Тип | Единицы | Что читать | Правило |
+|---|---|---|---|---|
+| `up` | gauge | 0/1 | коллектор достал до цели (для blackbox-джобов — до экспортёра, §10.3) | `HalogenScrapeFailing` (`up{job="halogen"} == 0`), `AuthProviderDown` |
+| `scrape_samples_scraped` | gauge | сэмплов | объём скрейка; обвал до нуля = источник изменился | — |
+| `scrape_samples_post_metric_relabeling` | gauge | сэмплов | после relabeling | — |
+| `scrape_duration_seconds` | gauge | секунды | длительность скрейка; растёт = занятый движок или медленный хост | — |
+| `scrape_series_added` | gauge | серий | новые серии за скрейк — всплеск означает кардинал-взрыв лейблов | — |
+
+## 10. Ловушки
+
+Все измерены на нашем стеке; каждая — с источником.
+
+**10.1. gauge нельзя суммировать по `__name__`.** Приём `sum by (__name__)({__name__=~"probe_.+"})`
+складывает две пробы в одно число: «400» в `probe_http_status_code` есть
+200 + 200, «8» в `probe_ip_protocol` есть 4 + 4, «3.1» в `probe_http_version`
+есть HTTP/1.1 от reverse-proxy плюс h2 от waf. Складывать по имени безопасно
+только счётчики; gauge читается по сериям
+(`docs/admin-monitoring.md` п. 7.8.1).
+
+**10.2. `probe_ssl_last_chain_expiry_timestamp_seconds = -62135596800`.** Это
+нулевое время Go (0001-01-01), которое blackbox отдаёт при пустой
+верифицированной цепи — у нас она пустая из-за `insecure_skip_verify: true`
+(`monitoring/blackbox.yml`). Любое правило про срок обязано отбрасывать
+отрицательные значения, иначе алерт горит всегда. Рядом вторая половина той же
+ловушки: с `insecure_skip_verify` Go не проверяет ни цепь, ни срок, поэтому
+проба **не падает на истёкший сертификат** — `probe_ssl_earliest_cert_expiry`
+единственный сигнал. На момент снимка там self-signed предполёта со сроком
+2026-12-17 (`CertExpiringSoon` с порогом 7 суток горит с первого дня, и это
+правильно); предсказание «срок уйдёт в прошлое, а `probe_success` останется
+единицей» проверяется этой датой (`docs/admin-monitoring.md` п. 7.8.2,
+`monitoring/blackbox.yml`).
+
+**10.3. `up = 1` у blackbox-джобов ≠ проба успешна.** `up` означает, что
+коллектор достал до `mon-blackbox:9115`. Живость цели — только `probe_success`.
+
+**10.4. instant-запрос — это lookback 5 минут.** Запрос без окна возвращает
+последнее значение серии в пределах 5 минут; при `scrape_interval: 30s` это
+обычно есть, но «проверка сразу после подъёма цели» и «метрики не едут»
+выглядят одинаково. Проверять свежую цель — запросом с явным окном
+(`last_over_time(…[10m])`) или по `up`.
+
+**10.5. Очередь remote_write читается тождеством, а не одним числом.**
+`prometheus_remote_storage_samples_in_total − prometheus_remote_storage_samples_total =
+prometheus_remote_storage_samples_pending`. `failed_total = 0` **не** означает
+«всё доставляется»: при недоступном приёмнике сэмпл может висеть в `pending` и
+переотправляться (`retried_total`), а `failed_total` при этом стоять нулём.
+Авария = растущий `pending` **плюс** ненулевой `retried_total`
+(`docs/admin-monitoring.md` п. 7.3, п. 7.9).
+
+**10.6. `prometheus_remote_storage_…_sent_total` в Prometheus 3.17.0 нет.**
+Доставленное лежит в `prometheus_remote_storage_samples_total` — имя
+подтверждено перечислением живого коллектора 2026-12-13
+(`docs/admin-monitoring.md` §4).
+
+**10.7. `llamacpp:prompt_tokens_seconds` и `llamacpp:predicted_tokens_seconds` —
+уже готовые скорости**, «rates over the requests since the last scrape»
+(`/docs/halogen-flash-server/docs/codex.md`). Это gauge: оборачивать их в
+`rate()` нельзя (получится производная от скорости). Счётчики для `rate()` —
+`llamacpp:prompt_tokens_total` / `llamacpp:tokens_predicted_total`.
+
+**10.8. Имена с двоеточием — часть имени.** `halogen:` и `llamacpp:` пишутся в
+PromQL как есть, кавычек не требуют; сквозь `remote_write` и запрос к VM они
+проходят (проверено 2026-12-13: VM вернула ту же серию и то же значение,
+`cluster="halogen"` приехал) (`docs/admin-monitoring.md` п. 7.5.1).
+
+**10.9. textfile-слой не чистит протухшие файлы.** `absent(halogen_gpu_busy_percent)`
+ловит только «скрипт ни разу не отработал»; застывшее значение после смерти
+крона — нет, и `node_textfile_scrape_error = 0` freshness не подтверждает
+(он про разбор файла). Принято осознанно, записано в шапке группы
+`host-gpu-and-containers` в `monitoring/alerts.yml`.
+
+**10.10. `node_filesystem_*` требует фильтра по `mountpoint`.** В rootless-контейнере
+хостовые `/run` и `/tmp` после снятия префикса rootfs совпадают с tmpfs самого
+контейнера, и node-exporter отбрасывает дубль (выжила хостовая копия —
+проверено 2026-12-13); в логе это пачка из 16 ошибок раз в 30 с, к `up = 1`
+отношения не имеет. По `device="tmpfs"` копии не различить — различает только
+`mountpoint` (`docs/admin-monitoring.md` п. 7.4.1–7.4.3).
+
+**10.11. Числа кэша могут быть устаревшими при живом скрейке.** Скрейк никогда
+не ждёт занятый движок: `halogen:cache_*` — последний отчёт, обновляемый в
+фоне, а `halogen:cache_stats_age_seconds` говорит, насколько он свеж
+(`/docs/halogen-flash-server/docs/codex.md`). Длинный prefill выглядит как
+«метрики кэша встали» — это не падение скрейка.
+
+**10.12. У histogram'ов коллектора в VM базового имени нет.** Шесть базовых
+имён существуют только на коллекторе, в VM они приезжают разложенными в
+`_bucket`/`_sum`/`_count` (§12). `histogram_quantile()` требует `_bucket`,
+запрос по базовому имени вернёт пустоту — а пустой график в панели выглядит
+исправным.
+
+## 11. Правила приёмной стороны (для их агента)
+
+1. **Метрика допускается в панель только подтверждённая живой инвентаризацией**
+   `scripts/metrics-inventory.mjs` по рабочей VM. Статус `подтв.` в этом
+   каталоге — снимок 2026-12-13, а не живая проверка: перед правкой дашборда
+   инвентаризацию прогнать заново (§12).
+2. **uid дашборда равен имени файла** — на uid заводятся ссылки и алерт-правила,
+   это проверяет их `scripts/validate.mjs`.
+3. **datasource — по uid `victoriametrics`**, не «по умолчанию».
+4. **`allowUiUpdates=false`** (правки в UI не сохраняются) и
+   **`disableDeletion=true`** (удалить в обход git нельзя); каталог перечитывается
+   раз в минуту, рестарт Grafana не нужен.
+5. **Путь передачи**: наш файл `monitoring/dashboards/halogen.json`
+   (решение — `docs/admin-monitoring.md` §12) → копия в
+   `json/projects/halogen.json` их репозитория.
+6. **Пороги не дублируются в панели**: канон порогов — `monitoring/alerts.yml`
+   (его переведёт на себя `vmalert` в их репозитории); панель показывает
+   значения, а не собственную интерпретацию.
+7. **Каждый запрос панели носит `cluster="halogen"`** (§2).
+
+## 12. Дифф-протокол
+
+- **Чем сверялось.** Снимок приёмника: `/notes/reports/metrics-shipped-2026-12-13/`
+  — 685 уникальных имён, снят 2026-12-13T20:59:42Z инструментом
+  `/notes/tools/mon-vm-inventory.mjs` (запросы к VM через `HTTP_PROXY`, ответ
+  chunked — деканч в инструменте). Снимок коллектора:
+  `scripts/mon-metrics-list.sh` → `/notes/names/names/` (тот же инвентарь со
+  стороны источника). Пороги: `monitoring/alerts.yml`.
+- **Результат diff коллектор ↔ VM: совпадение полное, `remote_write` ничего не
+  теряет.** Ровно одно ожидаемое расхождение: **6 базовых имён histogram'ов
+  коллектора** (`prometheus_rule_evaluation_duration_seconds`,
+  `prometheus_rule_group_duration_seconds`, `prometheus_sd_consul_rpc_duration_seconds`,
+  `prometheus_sd_file_scan_duration_seconds`, `prometheus_sd_kuma_fetch_duration_seconds`,
+  `prometheus_tsdb_wal_fsync_duration_seconds`) существуют только на коллекторе —
+  в VM они приезжают разложенными в `_bucket`/`_sum`/`_count`, базового имени
+  нет. Это не потеря (§10.12).
+- **Расхождения постановки t04 со снимком** (каталог везде следует снимку):
+  1. постановка писала метрики движка без префикса (`queue_wait_longest_seconds`,
+     `cache_disk_enabled`, `engine_up`, …) — в VM они с `halogen:`;
+  2. `halogen_wg_peers_stale` названа в группе «хост», но её **нет ни в одном
+     снимке**: root-крон WG-textfile не поднят (§5.3), там же два имени, которых
+     постановка не называла (`halogen_wg_peers_total`,
+     `halogen_wg_oldest_handshake_seconds`);
+  3. `halogen_gpu_*`, `halogen_container_up` и `halogen_authz_*` в снимке
+     отсутствуют — это новые метрики t02a/t03, серверный прогон за человеком
+     (§5.4, §8.1);
+  4. в `summary.md` снимка арифметика по джобе `halogen` — «44 своих + 4
+     scrape/up», фактически в файле 43 имени `halogen:`/`llamacpp:` и 5
+     служебных (`up`, `scrape_*`), всего те же 48;
+  5. три имени живого скрейка 0.21.0 не описаны апстримом:
+     `halogen:draft_list_misses_total`, `halogen:draft_list_tokens_total`,
+     `halogen:strict_tool_requests_total` — в каталоге они помечены.
+- **Что перепроверить живым `scripts/metrics-inventory.mjs` на Pi, до того как
+  брать каталог в работу:** (а) весь список целиком — статус `подтв.` означает
+  «лежало в VM на момент снимка 2026-12-13», а не «есть сейчас»; пин образа или
+  состав целей с тех пор могли измениться; (б) `halogen_authz_*` и `up{job="auth"}` —
+  после пересборки образа auth-provider; (в) `halogen_gpu_*` и
+  `halogen_container_up` — после подъёма кронов t03; (г) `halogen_wg_peers_*` —
+  только после root-крона WG, иначе их не будет; (д) `# TYPE` живого скрейка для
+  типов, помеченных в §1 как выведенные по суффиксу; (е) состав лейблов
+  `halogen:build_info` и `halogen_container_up{name=…}`.

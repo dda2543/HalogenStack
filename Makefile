@@ -1,6 +1,9 @@
 # halogen-stack — управление со стороны сервера-хоста (podman + podman-compose).
 PODMAN  ?= podman
 COMPOSE ?= podman-compose
+# Pod проекта: podman-compose заводит pod на имя проекта, и в него попадают
+# контейнеры ВСЕХ трёх compose-файлов — фаза 1, waf и мониторинг вместе.
+POD     ?= pod_halogen-stack
 SECRETS_DIR ?= ./secrets
 KEYS      := $(SECRETS_DIR)/keys.acl
 WHITELIST := config/squid/whitelist.txt
@@ -41,8 +44,17 @@ up: ## поднять стек (build + up -d)
 	@$(GUARD_LAN_IP)
 	@$(GUARD_CACHE_DIR)
 	$(COMPOSE) -f compose.yaml up -d --build
-down: ## остановить стек
-	$(COMPOSE) -f compose.yaml down
+# podman-compose стек НЕ разбирает: podman не даёт удалить контейнер, пока на
+# него есть ссылка `--requires` (она же `depends_on`), а порядок снятия compose
+# не соблюдает. Замер 2026-12-13: `make down` и `make public-down` обе падали с
+# «has dependent containers which must be removed before it», следом шло
+# «cannot remove … as it is running» и «network is being used», и разбиралось
+# только цепочкой down → public-down → mon-down → `podman rm -f` остатков
+# (журнал s36). Поэтому после штатного down остатки снимаются принудительно по
+# pod'у проекта. Если compose отработал сам, pod уже удалён — проверка молчит.
+down: ## остановить стек (весь pod проекта: в нём и waf, и мониторинг)
+	-$(COMPOSE) -f compose.yaml down
+	@if $(PODMAN) pod exists $(POD) 2>/dev/null; then echo "остатки: разбираю pod $(POD)"; $(PODMAN) pod rm -f $(POD) >/dev/null; fi
 build: ## собрать образы
 	$(COMPOSE) -f compose.yaml build
 logs: ## логи всех сервисов
@@ -400,8 +412,9 @@ public-up: ## фаза 1 + waf-firewall (публичный вход)
 	@$(GUARD_CERTS)
 	$(COMPOSE) $(PUBLIC_COMPOSE) up -d --build
 
-public-down: ## снять всё вместе с фазой 2
-	$(COMPOSE) $(PUBLIC_COMPOSE) down
+public-down: ## снять всё вместе с фазой 2 (остатки — принудительно по pod'у, см. `down`)
+	-$(COMPOSE) $(PUBLIC_COMPOSE) down
+	@if $(PODMAN) pod exists $(POD) 2>/dev/null; then echo "остатки: разбираю pod $(POD)"; $(PODMAN) pod rm -f $(POD) >/dev/null; fi
 
 public-ps: ## статус контейнеров вместе с фазой 2 (`ps` показывает только фазу 1)
 	$(COMPOSE) $(PUBLIC_COMPOSE) ps

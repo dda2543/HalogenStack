@@ -28,8 +28,11 @@ for job in $JOBS; do
     continue
   fi
   # JSON-массив разбиваем по запятой; jq в образе нет и не предвидится.
-  printf '%s\n' "$body" | tr ',' '\n' \
-    | sed -e 's/{"data"://' -e 's/"//g' -e 's/[][{}]//g' \
-    | grep -v '^$' | sort > "$OUT/names-$job.txt"
+  # Оболочку {"data":[...],"status":"success"} снимаем ЦЕЛИКОМ до разбивки:
+  # прежний sed съедал кавычки раньше, и первая/последняя имена приехали
+  # облепленными «data:»/«status:success» (замер 2026-12-13, портит diff).
+  printf '%s\n' "$body" \
+    | sed -e 's/^{"data":\[//' -e 's/\],"status":"success"}$//' \
+    | tr ',' '\n' | tr -d '"' | grep -v '^$' | sort > "$OUT/names-$job.txt"
   echo "$job: $(wc -l < "$OUT/names-$job.txt") имён -> $OUT/names-$job.txt"
 done

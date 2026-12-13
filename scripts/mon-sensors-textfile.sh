@@ -17,6 +17,14 @@
 #   printf '* */5 * * * root /bin/bash /путь/к/репозиторию/scripts/mon-sensors-textfile.sh\n' \
 #     | sudo tee /etc/cron.d/halogen-sensors-metrics
 #
+# ИНТЕРВАЛ. */5 — консервативный выбор: SMART (percentage used, media errors)
+# меняется на масштабе месяцев, а `smartctl -A` — единственная дорогая часть
+# скрипта. Ничего в конвейере пяти минут не требует: node-exporter читает файл
+# каждый скрейп (30 с), правила алертов стоят с `for: 10–15m`. Короткий
+# перегрев при этом теряется — график идёт ступенями по 5 минут. Если нужна
+# термальная картина, ставьте `* * * * *`: цена — один smartctl в минуту
+# (десятки миллисекунд CPU) и втрое больше записей в VM.
+#
 # Что публикуется:
 #   halogen_hwmon_temp_celsius{chip=…,sensor=…} — все temp*_input из
 #     /sys/class/hwmon/hwmon*: chip — содержимое `name` (k10temp, amdgpu, nvme,

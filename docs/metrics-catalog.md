@@ -7,9 +7,12 @@
 `docs/admin-monitoring.md` §12).
 
 Источники каталога: снимок имён из живой VictoriaMetrics
-`/notes/reports/metrics-shipped-2026-12-13/` (снят 2026-12-13, 685 уникальных
-имён), снимок со стороны коллектора `/notes/names/names/`, пороги —
-`monitoring/alerts.yml`, состав целей и лейблы — `monitoring/prometheus.yml.in`,
+`/notes/reports/metrics-shipped-2026-12-13b/` (снят 2026-12-13T22:59Z, 698
+уникальных имён — это текущая база каталога). Прежний снимок
+`/notes/reports/metrics-shipped-2026-12-13/` (685 имён) оставлен как точка
+«до»: он снят раньше пересборки образа auth-provider и подъёма кронов textfile,
+разница между ними — 11 имён, перечисленных в §12. Снимок со стороны коллектора
+`/notes/names/names/`, пороги — `monitoring/alerts.yml`, состав целей и лейблы — `monitoring/prometheus.yml.in`,
 модули проб — `monitoring/blackbox.yml`, смысл метрик движка —
 `/docs/halogen-flash-server/docs/codex.md` (раздел Observability).
 
@@ -17,13 +20,14 @@
 
 **Статусы.**
 
-- `подтв.` — метрика **подтверждена в VM 2026-12-13**: имя реально лежит в
-  снимке приёмника. Только этот статус даёт право ставить панель.
-- `ожидается tNN` — имя из нашей кодовой базы, которого в снимке 2026-12-13 ещё
-  нет (новые метрики t02a и t03, серверный прогон не выполнен). Панель по такому
-  имени не ставится до пересъёма.
+- `подтв. 2026-12-13b` — метрика **лежит в VM на текущем снимке** (b,
+  2026-12-13T22:59Z). Только этот статус даёт право ставить панель.
+- `подтв. 2026-12-13` — то же по прежнему снимку (a, 685 имён). Для метрик
+  движка, node-exporter, blackbox и коллектора оба снимка совпадают, поэтому в
+  §3–§7 и §9 статус оставлен как есть.
 - `не подтверждена` — имя есть в наших скриптах, но его нет **ни в одном**
-  снимке 2026-12-13: источник не развёрнут.
+  снимке: источник не развёрнут (метрики Caddy, web-ui и squid — §8.2) либо
+  развёрнут позже снимка (§5.5).
 
 **Имена.** У метрик движка имя содержит двоеточие (`halogen:`, `llamacpp:`) —
 это часть имени, а не синтаксис PromQL; в запросе оно пишется как есть
@@ -58,18 +62,25 @@ VictoriaMetrics на `monitoring.dda.srv`: по их репозиторию ре
 
 VM на `monitoring.dda.srv` **одна на два стенда**: в той же базе лежат серии их
 собственных целей. Замер `count by (job)({job=~".+"})` без фильтра по cluster
-(снимок 2026-12-13): `grafana` (7025 серий), `victoria-metrics` (1469),
+(снимок b): `grafana` (7639 серий), `victoria-metrics` (1555),
 `victorialogs` (503), `blackbox` (66), `probe_tcp_components` (45). Наши цели
 отличаются ровно лейблом `cluster="halogen"`:
 
-| `job` | `instance` | серий в снимке |
+| `job` | `instance` | серий в снимке b |
 |---|---|---|
 | `halogen` | `halogen-flash-server:8731` | 48 |
-| `node` | `mon-node-exporter:9100` | 1559 |
+| `node` | `mon-node-exporter:9100` | 1577 |
 | `blackbox-lan` | `http://<LAN_IP>:8731/healthz` | 23 |
 | `blackbox-public` | `https://<LAN_IP>:443/` | 30 |
-| `collector` | `localhost:9090` | 896 |
-| `auth` | `internal-auth-provider:9000` | ожидается t02a |
+| `collector` | `localhost:9090` | 829 |
+| `auth` | `internal-auth-provider:9000` | 10 |
+
+`auth` в снимке a отсутствовал целиком (`up{job="auth"} = 0` — контейнер стоял
+на старом образе без `/metrics`); образ пересобран 2026-12-13, и 10 серий — это
+4 `halogen_authz_*` + служебные (`up`, `scrape_*`). Счёт `collector` зависит от
+аптайма процесса (896 на снимке a против 829 на b: коллектор пересоздавали, а
+его собственные histogram'ы правил и SD-агрегаторов копят серии с момента
+старта) — на пороги это не влияет, на «сравнение с прошлым снимком» да.
 
 Значения `instance` для blackbox ставит relabel — это URL цели пробы
 (`monitoring/prometheus.yml.in`).
@@ -166,9 +177,9 @@ VM на `monitoring.dda.srv` **одна на два стенда**: в той ж
 
 ## 5. Группа 3 — хост
 
-`job="node"`, `instance="mon-node-exporter:9100"`. В снимке 2026-12-13 у этой
-джобы **306 имён** — ниже только ядро, нужное панелям; полный перечень —
-`/notes/reports/metrics-shipped-2026-12-13/names-node.txt`. Все строки §5.1–5.2
+`job="node"`, `instance="mon-node-exporter:9100"`. В снимке b у этой джобы
+**314 имён** — ниже только ядро, нужное панелям; полный перечень —
+`/notes/reports/metrics-shipped-2026-12-13b/names-node.txt`. Все строки §5.1–5.2
 — `подтв. 2026-12-13`.
 
 ### 5.1 Память и разделы (то, на чём пороги)
@@ -200,12 +211,14 @@ VM на `monitoring.dda.srv` **одна на два стенда**: в той ж
 | `node_uname_info` | gauge (info) | — | ядро/хост | `node_uname_info` |
 | `node_textfile_scrape_error` | gauge | 0/1 | textfile-файл не разобран; **свежесть не проверяет** (§10.9) | `node_textfile_scrape_error == 1` |
 
-### 5.3 textfile WG — `не подтверждена`
+### 5.3 textfile WG — `подтв. 2026-12-13b`
 
-Скрипт `scripts/mon-wg-textfile.sh` отдаёт три имени, но **ни одного из них нет
-ни в снимке VM, ни в снимке коллектора 2026-12-13**: root-крон (`cron.d`,
-шапка скрипта) на сервере не поднят, шаг опциональный
-(`docs/admin-monitoring.md` §6 п. 5). Панель по ним не ставится.
+Скрипт `scripts/mon-wg-textfile.sh` (root-крон из `/etc/cron.d`) поднят
+2026-12-13, все три имени приехали в VM. Живой замер: `peers_total = 2`,
+`peers_stale = 1` — это **штатная картина** (один ноутбук выключен), и
+`oldest_handshake_seconds` показывает, насколько давно пир выходил на связь
+(замер: 7669 с ≈ 2,1 ч). Алерта по устареванию нет по решению человека от
+2026-12-13: «спит один» — норма, «спят все» — тоже.
 
 | Метрика | Тип | Единицы | Что читать | Запрос | Правило |
 |---|---|---|---|---|---|
@@ -213,10 +226,15 @@ VM на `monitoring.dda.srv` **одна на два стенда**: в той ж
 | `halogen_wg_peers_total` | gauge | пиров | пиров на интерфейсе (постановка t04 это имя не называла) | `halogen_wg_peers_total` | — |
 | `halogen_wg_oldest_handshake_seconds` | gauge | unixtime | самый старый хендшейк; 0 = пир ни разу не здоровался | `halogen_wg_oldest_handshake_seconds` | — |
 
-### 5.4 textfile GPU и контейнеры — `ожидается t03`
+### 5.4 textfile GPU и контейнеры — `подтв. 2026-12-13b`
 
-Имена из `# TYPE` наших скриптов; в снимке 2026-12-13 их **нет** — кроны t03 не
-подняты (`/notes/entrypoint.md`, п. 2). После подъёма крона переснять.
+Кроны t03 подняты 2026-12-13 (`/etc/cron.d/halogen-stack-metrics`, от
+пользователя `halogen`), все четыре имени в VM. Живой замер: `busy_percent = 78`
+и `vram_used = 0,16 GiB` при `vram_total = 1 GiB` — на Strix Halo это carve-out,
+а не то, что берёт движок: свои 40.1 GiB он берёт из GTT/общей памяти, и этот
+счётчик их не видит (давление памяти читают по
+`node_memory_MemAvailable_bytes`, §5.1). `container_up = 1` на всех 9
+контейнерах стека.
 
 | Метрика | Тип | Единицы | Что читать | Запрос | Правило |
 |---|---|---|---|---|---|
@@ -228,6 +246,32 @@ VM на `monitoring.dda.srv` **одна на два стенда**: в той ж
 Значения `name` — из `scripts/mon-containers-textfile.sh` (состав стека по
 `container_name` в compose-файлах). Для `halogen-mon-*` правило можно смягчить
 фильтром `{name!~"halogen-mon-.*"}`.
+
+### 5.5 textfile датчики: температуры и SMART — `не подтверждена`
+
+`scripts/mon-sensors-textfile.sh` — root-крон, каждые 5 минут. Решение человека
+от 2026-12-13: датчики идут кроном в textfile, а не флагами node-exporter
+(`--no-collector.hwmon` и `--no-collector.nvme` в `compose.monitoring.yaml`
+остались). Крон установлен **после** снимка b, поэтому в каталоге эти имена не
+подтверждены: панель по ним не ставится, пока инвентаризация не увидит их в VM.
+
+Зачем: единственная температура, которая приходила сама, —
+`node_thermal_zone_temp{type="acpitz"} = 20`, живая (58 скрейпов за 30 мин), но
+константная за 3 часа при `gpu_busy_percent = 78` — датчик-заглушка. Имен
+`node_hwmon_*`/SMART в VM нет ни у нас, ни у чужого стенда (селектор
+`{__name__=~"node_hwmon.*|node_nvme.*|.*smart.*"}` → 0 имён).
+
+| Метрика | Тип | Единицы | Что читать | Запрос | Правило |
+|---|---|---|---|---|---|
+| `halogen_hwmon_temp_celsius{chip,sensor}` | gauge | °C | `chip="k10temp"` — CPU (sensor `Tctl`), `chip="amdgpu"` — GPU (`edge`, `junction`), `chip="nvme"` — контроллер SSD; `sensor` берётся из `tempN_label`, иначе `tempN` | `halogen_hwmon_temp_celsius{chip="amdgpu"}` | — |
+| `halogen_nvme_smart_available_spare_percent{disk}` | gauge | % | запас over-provisioning SSD | `halogen_nvme_smart_available_spare_percent < 90` | — |
+| `halogen_nvme_smart_percentage_used{disk}` | gauge | % | выработка ресурса (может превысить 100) | `halogen_nvme_smart_percentage_used > 80` | — |
+| `halogen_nvme_smart_media_errors_total{disk}` | counter | ошибок | ошибки носителя: ненулевой прирост — уже повод | `increase(halogen_nvme_smart_media_errors_total[1h]) > 0` | — |
+
+Правил по этим метрикам сознательно нет: деградация SSD — масштаб месяцев, а для
+температур штатный диапазон этой машины ещё не измерен. Значение `disk` — имя
+контроллера (`nvme0`). Если `smartctl` на хосте не установлен, SMART-блок не
+публикуется вовсе (видно как `absent()`), температуры при этом остаются.
 
 ## 6. Группа 4 — проб (blackbox)
 
@@ -302,14 +346,14 @@ unixtime) — `make mon-render` меняет конфиг, а reload виден 
 
 ## 8. Группа 6 — auth-provider (t02a) и то, чего ещё нет
 
-### 8.1 `halogen_authz_*` — `ожидается t02a`
+### 8.1 `halogen_authz_*` — `подтв. 2026-12-13b`
 
 `job="auth"`, `instance="internal-auth-provider:9000"`. Имена — из
-`auth-provider/server.js` (`# TYPE` там же). **В снимке 2026-12-13 их нет**:
-живой контейнер стоит на старом образе (`/metrics` → 404), поэтому и
-`up{job="auth"} = 0`. Лечение — пересборка образа и пересоздание сервиса
-(`/notes/reports/metrics-shipped-2026-12-13/summary.md`, п. «up{job="auth"} = 0»);
-после него — пересъём.
+`auth-provider/server.js` (`# TYPE` там же). На снимке a их не было: контейнер
+стоял на старом образе без `/metrics`, поэтому и `up{job="auth"} = 0`. Образ
+пересобран 2026-12-13, метрики едут. Живой замер: `keys_active = 4`,
+`requests_total` — 9 `allow` / 4 `deny` (четыре отказа — штатные проверки
+`check.sh` без ключа), `keys_reloads_total = 1`, `up{job="auth"} = 1`.
 
 | Метрика | Тип | Единицы | Что читать | Запрос | Правило |
 |---|---|---|---|---|---|
@@ -429,7 +473,8 @@ PromQL как есть, кавычек не требуют; сквозь `remote
 
 1. **Метрика допускается в панель только подтверждённая живой инвентаризацией**
    `scripts/metrics-inventory.mjs` по рабочей VM. Статус `подтв.` в этом
-   каталоге — снимок 2026-12-13, а не живая проверка: перед правкой дашборда
+   каталоге — снимок b (2026-12-13T22:59Z), а не живая проверка: перед правкой
+   дашборда
    инвентаризацию прогнать заново (§12).
 2. **uid дашборда равен имени файла** — на uid заводятся ссылки и алерт-правила,
    это проверяет их `scripts/validate.mjs`.
@@ -447,12 +492,17 @@ PromQL как есть, кавычек не требуют; сквозь `remote
 
 ## 12. Дифф-протокол
 
-- **Чем сверялось.** Снимок приёмника: `/notes/reports/metrics-shipped-2026-12-13/`
-  — 685 уникальных имён, снят 2026-12-13T20:59:42Z инструментом
+- **Чем сверялось.** Снимки приёмника, оба — инструментом
   `/notes/tools/mon-vm-inventory.mjs` (запросы к VM через `HTTP_PROXY`, ответ
-  chunked — деканч в инструменте). Снимок коллектора:
+  chunked — деканч в инструменте): **a** —
+  `/notes/reports/metrics-shipped-2026-12-13/`, 685 имён, 2026-12-13T20:59:42Z;
+  **b** — `/notes/reports/metrics-shipped-2026-12-13b/`, 698 имён,
+  2026-12-13T22:59:21Z, текущая база каталога. Там же лежит
+  `/notes/tools/mon-vm-query.mjs` — одиночный запрос к VM из песочницы
+  (имена по селектору, `--series`, `--query` promql); им сняты «живые замеры»
+  из §5.3, §5.4 и §8.1. Снимок коллектора:
   `scripts/mon-metrics-list.sh` → `/notes/names/names/` (тот же инвентарь со
-  стороны источника). Пороги: `monitoring/alerts.yml`.
+  стороны источника, снят на снимке a). Пороги: `monitoring/alerts.yml`.
 - **Результат diff коллектор ↔ VM: совпадение полное, `remote_write` ничего не
   теряет.** Ровно одно ожидаемое расхождение: **6 базовых имён histogram'ов
   коллектора** (`prometheus_rule_evaluation_duration_seconds`,
@@ -460,17 +510,28 @@ PromQL как есть, кавычек не требуют; сквозь `remote
   `prometheus_sd_file_scan_duration_seconds`, `prometheus_sd_kuma_fetch_duration_seconds`,
   `prometheus_tsdb_wal_fsync_duration_seconds`) существуют только на коллекторе —
   в VM они приезжают разложенными в `_bucket`/`_sum`/`_count`, базового имени
-  нет. Это не потеря (§10.12).
+  нет. Это не потеря (§10.12). Уточнение по снимку b: из этих шести
+  `prometheus_tsdb_wal_fsync_duration_seconds` всё-таки приехал базовым именем
+  (он и в diff a→b попадает), то есть утверждение держится для пяти имён, а не
+  для шести.
+- **Diff снимка a → b (685 → 698 имён) — ровно ожидавшееся, ничего лишнего:**
+  `halogen_authz_{requests_total,keys_active,keys_reloads_total,uptime_seconds}`,
+  `halogen_gpu_{busy_percent,vram_used_bytes,vram_total_bytes}`,
+  `halogen_container_up`,
+  `halogen_wg_{peers_total,peers_stale,oldest_handshake_seconds}`, плюс
+  `node_textfile_mtime_seconds` (появляется, когда в textfile что-то легло) и
+  тот самый `prometheus_tsdb_wal_fsync_duration_seconds`.
 - **Расхождения постановки t04 со снимком** (каталог везде следует снимку):
   1. постановка писала метрики движка без префикса (`queue_wait_longest_seconds`,
      `cache_disk_enabled`, `engine_up`, …) — в VM они с `halogen:`;
-  2. `halogen_wg_peers_stale` названа в группе «хост», но её **нет ни в одном
-     снимке**: root-крон WG-textfile не поднят (§5.3), там же два имени, которых
-     постановка не называла (`halogen_wg_peers_total`,
+  2. `halogen_wg_peers_stale` названа в группе «хост», но на момент постановки
+     её **не было ни в одном снимке**: root-крон WG-textfile не поднят. Крон
+     поднят 2026-12-13, имя приехало — закрыто снимком b (§5.3); там же два
+     имени, которых постановка не называла (`halogen_wg_peers_total`,
      `halogen_wg_oldest_handshake_seconds`);
-  3. `halogen_gpu_*`, `halogen_container_up` и `halogen_authz_*` в снимке
-     отсутствуют — это новые метрики t02a/t03, серверный прогон за человеком
-     (§5.4, §8.1);
+  3. `halogen_gpu_*`, `halogen_container_up` и `halogen_authz_*` на момент
+     постановки отсутствовали (прогон t02a/t03 был за человеком) — подняты и
+     подтверждены снимком b (§5.4, §8.1);
   4. в `summary.md` снимка арифметика по джобе `halogen` — «44 своих + 4
      scrape/up», фактически в файле 43 имени `halogen:`/`llamacpp:` и 5
      служебных (`up`, `scrape_*`), всего те же 48;
@@ -479,10 +540,12 @@ PromQL как есть, кавычек не требуют; сквозь `remote
      `halogen:strict_tool_requests_total` — в каталоге они помечены.
 - **Что перепроверить живым `scripts/metrics-inventory.mjs` на Pi, до того как
   брать каталог в работу:** (а) весь список целиком — статус `подтв.` означает
-  «лежало в VM на момент снимка 2026-12-13», а не «есть сейчас»; пин образа или
-  состав целей с тех пор могли измениться; (б) `halogen_authz_*` и `up{job="auth"}` —
-  после пересборки образа auth-provider; (в) `halogen_gpu_*` и
-  `halogen_container_up` — после подъёма кронов t03; (г) `halogen_wg_peers_*` —
-  только после root-крона WG, иначе их не будет; (д) `# TYPE` живого скрейка для
-  типов, помеченных в §1 как выведенные по суффиксу; (е) состав лейблов
-  `halogen:build_info` и `halogen_container_up{name=…}`.
+  «лежало в VM на момент снимка b», а не «есть сейчас»; пин образа или состав
+  целей с тех пор могли измениться; (б) **`halogen_hwmon_temp_celsius` и
+  `halogen_nvme_smart_*`** — единственный раздел, где метрика есть в нашей кодовой
+  базе, но нет в снимке: крон датчиков поставлен 2026-12-13 уже после снимка b
+  (§5.5); (в) `# TYPE` живого скрейка для типов, помеченных в §1 как выведенные
+  по суффиксу; (г) состав лейблов `halogen:build_info`,
+  `halogen_container_up{name=…}` и `halogen_hwmon_temp_celsius{chip,sensor}`.
+  Прежние пункты этого списка про `halogen_authz_*`, `halogen_gpu_*`,
+  `halogen_container_up` и `halogen_wg_peers_*` закрыты снимком b.

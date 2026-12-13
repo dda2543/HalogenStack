@@ -52,9 +52,30 @@ up: ## поднять стек (build + up -d)
 # только цепочкой down → public-down → mon-down → `podman rm -f` остатков
 # (журнал s36). Поэтому после штатного down остатки снимаются принудительно по
 # pod'у проекта. Если compose отработал сам, pod уже удалён — проверка молчит.
+#
+# Второй замер 2026-12-13 (журнал s36, прогон 5): `podman pod rm -f` делает
+# своё дело — `podman ps -a` пуст — но выходит кодом 125, потому что rootless на
+# последнем контейнере сети печатает «kill network process: permission denied»,
+# и пустой pod остаётся висеть. Значит код возврата `pod rm` смотреть нельзя
+# (из-за конвейера с `sed` его и так задаёт `sed`), а проверять надо результат:
+# pod обязан исчезнуть. Второй заход нужен именно за этим — контейнеров к нему
+# уже нет, и pod снимается чисто.
+CLEAN_POD = if $(PODMAN) pod exists $(POD) 2>/dev/null; then \
+    echo "остатки: разбираю pod $(POD)"; \
+    $(PODMAN) pod rm -f $(POD) 2>&1 | sed 's/^/  /'; \
+    fi; \
+    if $(PODMAN) pod exists $(POD) 2>/dev/null; then \
+    echo "pod всё ещё есть — второй заход"; \
+    $(PODMAN) pod rm -f $(POD) 2>&1 | sed 's/^/  /'; \
+    fi; \
+    if $(PODMAN) pod exists $(POD) 2>/dev/null; then \
+    echo "pod $(POD) не снят: смотреть вручную (podman pod ps, podman ps -a)"; \
+    exit 1; \
+    fi
+
 down: ## остановить стек (весь pod проекта: в нём и waf, и мониторинг)
 	-$(COMPOSE) -f compose.yaml down
-	@if $(PODMAN) pod exists $(POD) 2>/dev/null; then echo "остатки: разбираю pod $(POD)"; $(PODMAN) pod rm -f $(POD) >/dev/null; fi
+	@$(CLEAN_POD)
 build: ## собрать образы
 	$(COMPOSE) -f compose.yaml build
 logs: ## логи всех сервисов
@@ -414,7 +435,7 @@ public-up: ## фаза 1 + waf-firewall (публичный вход)
 
 public-down: ## снять всё вместе с фазой 2 (остатки — принудительно по pod'у, см. `down`)
 	-$(COMPOSE) $(PUBLIC_COMPOSE) down
-	@if $(PODMAN) pod exists $(POD) 2>/dev/null; then echo "остатки: разбираю pod $(POD)"; $(PODMAN) pod rm -f $(POD) >/dev/null; fi
+	@$(CLEAN_POD)
 
 public-ps: ## статус контейнеров вместе с фазой 2 (`ps` показывает только фазу 1)
 	$(COMPOSE) $(PUBLIC_COMPOSE) ps

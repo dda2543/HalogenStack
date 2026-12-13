@@ -150,6 +150,10 @@ Prometheus, но при пине на 3.x стоит убедиться флаг
    `Explore` отдаёт `up`;
 4. `make mon-check` на halogen-хосте — в ответе `query?query=up` все четыре
    цели равны `1` (`halogen`, `node`, `blackbox-*`, `collector`);
+4.1. `podman logs halogen-mon-node | grep -i error` — часть коллекторов в
+   rootless-контейнере отваливается по правам (температуры, SMART мы отключили
+   заранее, остальное видно здесь). Это не авария, но список нужно увидеть один
+   раз, чтобы потом не путать его с регрессией;
 5. единицы: `podman exec halogen-mon-collector wget -qO-
    'http://localhost:9090/api/v1/query?query=llamacpp:kv_cache_usage_ratio'` —
    если значение больше 1, поправить порог `KVPoolNearFull` в

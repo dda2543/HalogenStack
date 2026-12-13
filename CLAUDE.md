@@ -220,8 +220,10 @@ blackbox-exporter, коллектор; приёмник, Grafana и прощик
   `internal` — **четвёртое принятое ограничение изоляции** (7.8); алертов нет
   (7.9); приёмник — уже стоящая на Pi VictoriaMetrics, `/api/v1/write` на 8428,
   своё не ставим (7.10). Каркас поднят 2026-12-13, доставка подтверждена напрямую:
-  в `up{cluster="halogen"}` на VM все пять целей. Цена решения и разбор —
-  `docs/admin-monitoring.md`.
+  в `up{cluster="halogen"}` на VM все пять целей; в тот же день добавлены шестая
+  цель `auth` (`halogen_authz_*` в auth-provider, ждёт пересборки образа на
+  сервере) и textfile GPU/контейнеров (`halogen_gpu_*`, `halogen_container_up`).
+  Цена решения и разбор — `docs/admin-monitoring.md`.
 
 ## 2. Режим работы
 

@@ -103,6 +103,7 @@ monitoring-хоста нет с 2026-12-13: приёмник там чужой �
 | halogen `/metrics` | `halogen:cache_evicted_total`, `cache_stats_age_seconds` | вытеснения и устаревание отчёта кэша |
 | halogen `/metrics` | `halogen:gpu_queues_evicted_seconds_total` | вопрос 7.5 (лок весов) |
 | halogen `/metrics` | `halogen:engine_up`, `queue_wait_longest_seconds`, `queue_gave_up_total` | жив ли движок, а не только front end |
+| internal-auth-provider `/metrics` | `halogen_authz_requests_total{decision}`, `halogen_authz_keys_active`, `halogen_authz_keys_reloads_total`, `halogen_authz_uptime_seconds` | «агент получает 401» становится различимым: ключей в файле ноль (`keys_active=0`, fail-closed) или ключ просто не найден (растёт `decision="deny"`); `up{job="auth"}` — сам сервис жив (правило `AuthProviderDown`) |
 | node-exporter | `node_memory_MemAvailable_bytes`, `node_filesystem_avail_bytes` | запас под рост KV-пула; `/srv/halogen-cache` и `/` |
 | node-exporter (textfile) | `halogen_wg_peers_stale` | путь агентов мёртв раньше, чем это заметят пользователи |
 | blackbox | `probe_success`, `probe_http_status_code` | 8731 с LAN/WG-пути и 443 публичным `Host`; `probe_success = 1` уже означает «код из `valid_status_codes`», отдельная проверка на 403 не нужна. Имя метрики кода подтверждено перечислением 2026-12-13: `probe_http_status_code`, а не `probe_status_code` |

@@ -59,6 +59,17 @@ scrape_configs:
     static_configs:
       - targets: ["halogen-flash-server:8731"]
 
+  # internal-auth-provider — наш собственный сервис (auth-provider/server.js),
+  # /metrics отдаёт штатно, метрики с префиксом halogen_authz_. Скрейк по имени
+  # сервиса внутри сети `internal` (коллектор в неё входит, docs/admin-monitoring.md
+  # п. 2); портов на хосте у auth-provider нет и не будет — compose.yaml.
+  # Решения allow/deny и число активных ключей отвечают на «почему у агента 401»,
+  # правило AuthProviderDown — monitoring/alerts.yml.
+  - job_name: auth
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["internal-auth-provider:9000"]
+
   # Хост: CPU, RAM, разделы (в том числе /srv/halogen-cache), файловые дескрипторы,
   # плюс textfile-часть про WG-хендшейки.
   - job_name: node

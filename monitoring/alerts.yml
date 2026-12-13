@@ -58,6 +58,16 @@ groups:
           summary: "кто-то отвалился из очереди"
           description: "Клиент ушёл или прошёл HALOGEN_QUEUE_TIMEOUT. Само по себе не авария, но в связке с растущим ожиданием — признак переполненного пула."
 
+  - name: auth-provider
+    rules:
+      - alert: AuthProviderDown
+        expr: 'up{job="auth"} == 0'
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "internal-auth-provider не отвечает на скрейк"
+          description: "Сервис лежит или недоступен из сети `internal`. forward_auth без ответа не пропускает ничего (fail-closed), то есть мёртв весь LLM API — и для агентов, и для WebUI. Метрики сервиса: halogen_authz_* (auth-provider/server.js)."
+
   # Группа прямо про открытые вопросы 7.2 (давить ли KV-пул) и 7.5 (лок весов):
   # раньше оба решались по строкам лога постфактум, теперь по числам.
   - name: kv-pool-and-cache

@@ -10,13 +10,13 @@
 §3). Раздел 7 — чек-лист первого прогона, он обязателен до того, как мониторинг
 начнёт на что-то опираться.
 
-**СТОП перед разделом 6 (2026-12-13).** На `monitoring.dda.srv` уже стоит свой
-стек — VictoriaMetrics, VictoriaLogs, Grafana и blackbox-exporter (раздел 11).
-Наш `compose.monitoring-host.yaml` занимает те же порты и заводит второй TSDB;
-его подъём и `MON_PUSH_URL` из раздела 6 применять нельзя, пока не решён
-**вопрос 7.10** (использовать существующее или ставить своё). Коллектор на
-halogen-хосте (`compose.monitoring.yaml`) от решения не зависит — он поднимается
-как есть, как только станет известен адрес приёмника.
+**Вопрос 7.10 решён 2026-12-13 в пользу существующего стека.** Приёмник метрик —
+VictoriaMetrics на `monitoring.dda.srv`, `POST /api/v1/write` на порту **8428**
+(не 9090). Наш `compose.monitoring-host.yaml` и `monitoring/host/` удалены из
+репозитория, цели `make mon-host-*` вместе с ними: на Pi мы не разворачиваем
+ничего, только шлём. Правила `monitoring/alerts.yml` остались, но читаются
+никем — см. п. 9. Коллектор на halogen-хосте (`compose.monitoring.yaml`) от
+решения не изменился и поднимается как есть.
 
 ## 1. Что это решает
 
@@ -38,15 +38,15 @@ halogen-хосте (`compose.monitoring.yaml`) от решения не зави
 ## 2. Топология: почему push
 
 ```
-  halogen-хост (VLAN 20)                            monitoring.dda.srv
- ┌───────────────────────────────────────────┐     ┌─────────────────────────┐
- │ podman-сеть internal (без шлюза)          │     │                         │
- │   halogen-flash-server:8731  /metrics     │◄скрейк  mon-prometheus :9090 │
- │   (web-ui, auth-provider — тоже видны)    │     │   /api/v1/write         │
- │              ▲                            │     │   + alerts.yml          │
- │ podman-сеть monitoring (bridge, со шлюзом)│     │   mon-grafana    :3000  │
- │   mon-node-exporter :9100                 │     │                         │
- │   mon-blackbox      :9115                 │     └─────────────────────────┘
+  halogen-хост (VLAN 20)                        monitoring.dda.srv (Raspberry Pi)
+ ┌───────────────────────────────────────────┐   ┌───────────────────────────────┐
+ │ podman-сеть internal (без шлюза)          │   │ сеть monitoring, Internal=true│
+ │   halogen-flash-server:8731  /metrics     │   │  victoria-metrics :8428 ◄write│
+ │   (web-ui, auth-provider — тоже видны)    │   │  grafana :3000 (datasource VM)│
+ │              ▲                            │   │  victoria-logs, blackbox      │
+ │ podman-сеть monitoring (bridge, со шлюзом)│   │  Quadlet, репозиторий человека│
+ │   mon-node-exporter :9100                 │   │  dda2543/monitoring — не наш  │
+ │   mon-blackbox      :9115                 │   └───────────────────────────────┘
  │   mon-collector (prometheus) ─────────────┼──remote_write──► (только наружу)
  └───────────────────────────────────────────┘
       новых входящих слушателей на хосте НЕ добавлено
@@ -69,6 +69,15 @@ halogen-хост** — то есть третий-четвёртый опубл�
 - То, что уходит наружу — только сами метрики: числа, имена томов, версии,
   имена хостов. Содержимого разговоров в этих метриках нет.
 
+Приёмник существует физически и настроен не нами: Quadlet-юниты репозитория
+`dda2543/monitoring` (в песочнице — `/docs/monitoring/`, справочник — CLAUDE.md
+§4). Нас он
+касается ровно в одной точке — `POST /api/v1/write` на опубликованном порту 8428.
+Их сеть `Internal=true` приёму не мешает: входящее соединение приходит на порт хоста
+Pi, а `Internal` запрещает контейнерам лишь исходящие. Скрейк наших целей их VM не
+делает, поэтому `config/vm/scrape.yml` и `deploy/allowed-targets.local.txt` того
+репозитория мы не трогаем вообще.
+
 ## 3. Состав
 
 | Файл | Где выполняется | Что |
@@ -77,15 +86,13 @@ halogen-хост** — то есть третий-четвёртый опубл�
 | `monitoring/prometheus.yml` | halogen-хост | цели скрейка + `remote_write`; адрес и пароль приходят из окружения (`$MON_PUSH_URL`), в файле их нет |
 | `monitoring/blackbox.yml` | halogen-хост | модули проб: LAN-путь 8731 и публичный 443 |
 | `scripts/mon-wg-textfile.sh` | halogen-хост, **root-крон** | WG-хендшейки в textfile-каталог node-exporter |
-| `compose.monitoring-host.yaml` | monitoring.dda.srv | `mon-prometheus` (приёмник) + `mon-grafana` |
-| `monitoring/host/prometheus.yml` | monitoring.dda.srv | конфиг приёмника: чужих скрейков нет, только `rule_files` |
-| `monitoring/host/alerts.yml` | monitoring.dda.srv | правила; живут там, где данные хранятся 30 суток |
-| `monitoring/host/grafana/provisioning/` | monitoring.dda.srv | источник данных Grafana |
-| `monitoring/host/web-config.yml.example` | monitoring.dda.srv | заготовка basic auth + TLS (не подключена) |
+| `monitoring/alerts.yml` | не смонтирован | правила; канон порогов, движок их не читает (п. 9) |
 
 Цели `make`: `mon-up`, `mon-down`, `mon-ps`, `mon-logs`, `mon-check`,
-`mon-versions` — на halogen-хосте; `mon-host-up`, `mon-host-down`,
-`mon-host-ps`, `mon-host-check` — на monitoring.dda.srv.
+`mon-versions` и `mon-receiver-check` — все на halogen-хосте. Целей для
+monitoring-хоста нет с 2026-12-13: приёмник там чужой и поднимается Quadlet'ом
+(`systemctl --user` на Pi), а не нашим compose. `mon-receiver-check` выполняется
+из контейнера коллектора — по тому же пути, которым едут метрики.
 
 ## 4. Что мониторится и на что это отвечает
 
@@ -107,56 +114,57 @@ halogen-хост** — то есть третий-четвёртый опубл�
 
 ## 5. Пин образов — обязательный шаг перед боем
 
-В обоих compose-файлах образы указаны как `latest`, и это осознанная
-незавершённость каркаса: агент теги не проверял (сети нет), а сочинять версии
-«по памяти» в этом репозитории не принято.
+Пинить надо только коллектор: в `compose.monitoring.yaml` три образа указаны как
+`latest`, и это осознанная незавершённость каркаса (агент сети не имеет, теги не
+проверял — CLAUDE.md §3; сочинять версии «по памяти» здесь не принято).
 
-**Digest здесь неудобен, и вот почему.** Хосты разноархитектурные: halogen-хост —
-amd64, monitoring.dda.srv — Raspberry Pi (arm64). `podman images --format
-'{{.Digest}}'` печатает digest **разрешённого под данную архитектуру** манифеста,
-то есть на двух хостах он разный, и пин по нему работал бы только на том хосте,
-где его сняли (цель `make mon-versions` digest сознательно не показывает —
-только тег, id и архитектуру хоста). Если всё же нужен digest — пинить надо digest
-манифеста-списка, проще всего так:
+**Приёмник запинен без нас и нас не касается.** В `deploy/podman/images.txt`
+чужого репозитория — `victoria-metrics:v1.158.0`, `victoria-logs:v1.56.0`,
+`grafana:13.4.0`, `prom/blackbox-exporter:v0.30.0`, каждый в виде
+`тег@sha256:…`; digest'ы сняты на arm64 2026-12-11 и под другую архитектуру не
+переносятся.
+
+Практический выбор для коллектора — **release-тег, а не digest**: `prom/*` не
+пересобирают выпущенные теги (в отличие от мутабельного `6.6-24.04_beta` у squid,
+где digest и нужен). Порядок:
+
+1. `make mon-versions` на halogen-хосте — какие версии реально подтянулись и
+   печатает ли они архитектуру хоста (amd64);
+2. заменить `latest` на release-тег в `compose.monitoring.yaml`;
+3. прогнать раздел 7 заново после пина.
+
+Если digest всё-таки понадобится — пинить надо digest манифеста-списка (индекса):
+`podman images --format '{{.Digest}}'` печатает digest манифеста, разрешённого
+под данную архитектуру, и между amd64 и arm64 он разный (цель `make mon-versions`
+digest сознательно не показывает). Проще всего так:
 
 ```
 skopeo inspect --raw docker://docker.io/prom/prometheus:latest | sha256sum
 ```
 
-Практический выбор для этого стека — **release-тег, а не digest**: `prom/*` и
-`grafana/grafana` не пересобирают выпущенные теги (в отличие от мутабельного
-`6.6-24.04_beta` у squid, где digest и нужен). Порядок:
-
-1. `make mon-versions` на обеих машинах — какие версии реально подтянулись и
-   что они существуют под arm64 (у `prom/*` и `grafana/grafana` multi-arch есть,
-   но убедиться надо на первом pull; цель печатает и архитектуру хоста);
-2. заменить `latest` на release-тег в `compose.monitoring.yaml` и
-   `compose.monitoring-host.yaml` — одним коммитом, чтобы на обеих машинах
-   оказался один и тот же набор;
-3. прогнать раздел 7 заново после пина.
-
-Отдельно: `--web.enable-remote-write-receiver` есть и в 2.x, и в 3.x линейки
-Prometheus, но при пине на 3.x стоит убедиться флагом `mon-host-check` — он
-печатает флаги из API самого приёмника.
-
 ## 6. Развёртывание
 
 **Сначала приёмник, потом коллектор** — иначе `remote_write` упирается в
-недоступный адрес и коллектор стартует с ошибками.
+недоступный адрес и коллектор стартует с ошибками. Приёмник поднимается не
+`make`'ом и не здесь: на Pi это Quadlet-юниты (`systemctl --user` под
+`podman-monitoring`), и наш репозиторий их не касается.
 
-На monitoring.dda.srv:
+На monitoring.dda.srv (делает человек; это его репозиторий, не клон стека):
 
-1. клон репозитория, `cp .env.example .env`, заполнить `MON_BIND_IP` (адрес
-   этого хоста в сети, откуда до него есть путь с halogen-хоста) и
-   `GRAFANA_ADMIN_PASSWORD`;
-2. `make mon-host-up`, затем `make mon-host-check`;
-3. правила роутера: halogen-хост → `MON_BIND_IP:9090`. Обратного направления не
-   нужно — это push.
+1. адрес привязки приёма — `VM_WRITE_ADDR` в `deploy/host.env`, по умолчанию
+   `0.0.0.0:8428`. Сузить до адреса интерфейса, со стороны которого стоит
+   halogen-хост, — первая и самая дешёвая мера: аутентификации в OSS-VM нет
+   вообще, а на этом порту лежит в том числе админ-API удаления (п. 9);
+2. правило роутера: halogen-хост → `<адрес Pi>:8428`. Обратного направления не
+   нужно — это push;
+3. Grafana настраивать не нужно: источник данных `victoriametrics` в ней уже
+   прописан (`config/grafana/provisioning/datasources/datasources.yml`), наши
+   серии лягут в ту же базу, что и их собственные.
 
 На halogen-хосте:
 
-1. в `.env` — `MON_PUSH_URL` (только именем, см. раздел 8) и, если нужен
-   WG-график, `MON_TEXTFILE_DIR`;
+1. в `.env` — `MON_PUSH_URL` с портом **8428** (только именем, см. раздел 8) и,
+   если нужен WG-график, `MON_TEXTFILE_DIR`;
 2. `getent hosts monitoring.dda.srv` — имя обязано разлагаться **с хоста**:
    контейнеры наследуют резолвер хоста. `.srv` — зарезервированная зона
    (RFC 6761), публичные резолверы её не отдадут, поэтому источник имени —
@@ -164,22 +172,27 @@ Prometheus, но при пине на 3.x стоит убедиться флаг
    CLAUDE.md) или запись в `/etc/hosts`;
 3. `make mon-up` (поднимает и фазу 1: это тот же compose-проект;
    пересоздаются только контейнеры с изменившейся конфигурацией), затем
-   `make mon-check`;
+   `make mon-check` и `make mon-receiver-check` (последний бьёт по VM из
+   контейнера коллектора — по тому же маршруту, которым едут метрики);
 4. WG-хендшейки (опционально): создать каталог и root-крон — шапка
    `scripts/mon-wg-textfile.sh`.
 
 ### 6.1 Про сами машины (замеры 2026-12-13)
 
-- **monitoring.dda.srv — Raspberry Pi**, rootless podman под пользователем
-  `podman-monitoring`. Отсюда три следствия: образы обязаны быть multi-arch
-  (arm64 — см. п. 5), `MON_BIND_IP` здесь — адрес интерфейса Pi, и **том TSDB на
-  SD-карте** это расходник: compaction Prometheus пишет много. Если внешнего
-  носителя нет — меньше ретенция (`--storage.tsdb.retention.time`), а не тихая
-  деградация карты через полгода.
+- **monitoring.dda.srv — Raspberry Pi (arm64)**, rootless podman под
+  `podman-monitoring`, корень на флеш-носителе. Про приёмник это решает не мы, но
+  учитывать должны: их репозиторий прямо заводит `MONITORING_DATA_DIR` на внешний
+  диск (иначе VM и VictoriaLogs изнашивают карту), лимиты 1g/1g/512m/128m и
+  ретеншен 90 суток на метрики, а фоновые слияния там уже уменьшены до одного за
+  раз — по замеру слияний 39–75 с на медленном диске. Наши серии (node-exporter +
+  `halogen /metrics` + две пробы) ложатся поверх этого объёма, и довод «а не
+  помешаем ли мы» проверяется не мифом о лёгкости VM, а наблюдением за их же
+  дашбордом стенда после подключения.
 - **halogen-хост**: `default via 10.20.0.1 dev enp195s0`, сам хост — `10.20.0.10`
   (VLAN 20) + `10.80.0.1` (wg0). Пути до сети Pi в таблице нет — маршрут и
   меж-VLAN-фильтрацию решает роутер, поэтому путь проверяется до всякого
-  поднимания контейнеров: `curl -m 5 http://<MON_IP>:9090/-/ready` с halogen-хоста.
+  поднимания контейнеров: `curl -m 5 http://<MON_IP>:8428/-/healthy` с
+  halogen-хоста.
 - Rootless-контейнеру для исходящего `remote_write` нужен `ip_forward=1` на
   хосте. На этом хосте он включён (кто включил — не установлено, кандидат
   `dockerd`, см. журнал), но после ребута это стоит проверить, иначе единственное
@@ -187,13 +200,19 @@ Prometheus, но при пине на 3.x стоит убедиться флаг
 
 ## 7. Проверка первого прогона
 
-1. `make mon-host-ps` — `mon-prometheus` и `mon-grafana` в `Up`;
-2. `make mon-host-check` — `/-/ready` без ошибки и в флагах
-   `enable-remote-write-receiver: true`;
-3. Grafana (`http://MON_BIND_IP:3000`) — источник данных Prometheus проверен,
-   `Explore` отдаёт `up`;
-4. `make mon-check` на halogen-хосте — в ответе `query?query=up` все четыре
-   цели равны `1` (`halogen`, `node`, `blackbox-*`, `collector`);
+0. путь до приёмника — до всякого поднимания: `curl -m 5
+   http://<MON_IP>:8428/-/healthy` с halogen-хоста. Таймаут = «пакет не доходит»
+   (меж-VLAN-политика роутера или файрвол Pi), `connection refused` = «доходит,
+   но не слушают»; проверять заведомо слушающими портами (`:3000`, `:8428`),
+   иначе сеть и неподнятый сервис неотличимы;
+1. `make mon-receiver-check` — то же, но из контейнера коллектора, то есть по
+   маршруту метрик: `/-/healthy` и `api/v1/query?query=up`, где среди серий
+   есть наши (`cluster="halogen"`);
+2. Grafana Pi (`http://<MON_IP>:3000`) — источник данных `victoriametrics`
+   проверен, `Explore` отдаёт `up` с нашими лейблами;
+3. `make mon-check` на halogen-хосте — в ответе `query?query=up` все четыре
+   цели равны `1` (`halogen`, `node`, `blackbox-*`, `collector`), и `pending`
+   с `failed_total` очереди remote_write не растут;
 4.1. `podman logs halogen-mon-node | grep -i error` — часть коллекторов в
    rootless-контейнере отваливается по правам (температуры, SMART мы отключили
    заранее, остальное видно здесь). Это не авария, но список нужно увидеть один
@@ -201,29 +220,35 @@ Prometheus, но при пине на 3.x стоит убедиться флаг
 5. единицы: `podman exec halogen-mon-collector wget -qO-
    'http://localhost:9090/api/v1/query?query=llamacpp:kv_cache_usage_ratio'` —
    если значение больше 1, поправить порог `KVPoolNearFull` в
-   `monitoring/host/alerts.yml`;
+   `monitoring/alerts.yml`;
+5.1. **имена с двоеточием через VM.** Тот же запрос, но к приёмнику: `curl
+   -s 'http://<MON_IP>:8428/api/v1/query?query=llamacpp:kv_cache_usage_ratio'`.
+   Это проверка, а не формальность: `halogen:` и `llamacpp:` приезжают как есть,
+   а поведение VM на таких именах нами не измерено — справочников по VM в
+   песочнице нет;
 6. дисковый слой: `halogen:cache_disk_enabled == 1` (иначе алерт
    `CacheDiskTierOff` — и это правда, а не ложняк);
-7. правила на приёмнике: `…/api/v1/rules` перечисляет группы
-   `halogen-engine`, `kv-pool-and-cache`, `prompt-cache-disk`, `host`,
-   `probes-and-shipping`;
+7. правила никуда не загружены и это ожидаемо: у VM движка правил нет, `vmalert`
+   на Pi не стоит (п. 9). Пороги из `monitoring/alerts.yml` на этом прогоне
+   проверяются вручную, запросами к VM — группы `halogen-engine`,
+   `kv-pool-and-cache`, `prompt-cache-disk`, `host`, `probes-and-shipping`;
 8. `probe_success == 1` по обеим пробам; `probe_status_code` на публичной —
    200/302, а не 403 (403 здесь означал бы, что проба пришла с неправильным
    `Host`);
-9. Grafana на `read_only` не упала (в `compose.monitoring-host.yaml` это
-   помечено как непроверенное);
-10. выключить приёмник (`make mon-host-down`), подождать 20 минут, включить —
-    `RemoteWriteBacklog` должен был загореться и погаснуть, а пропущенные
-    метрики доехать до приёмника.
+9. приёмник НЕ глушить: на Pi чужой стек, там же VictoriaLogs и Grafana. Простой
+   приёмника моделируется на нашей стороне — временно выставить в `.env`
+   заведомо мёртвый `MON_PUSH_URL` и посмотреть, что `pending` растёт, а после
+   возврата адреса очередь разгружается (метрик `failed_total` при этом нет).
 
 ## 8. Переезд адреса monitoring.dda.srv
 
 Адрес хоста в репозитории отсутствует намеренно — везде имя. При переезде в
-VLAN мониторинга меняются только: DNS-запись (или `/etc/hosts` там, где имя
-берётся оттуда) и, если меняется интерфейс приёмника, `MON_BIND_IP` в `.env`
-monitoring-хоста. Проверка после переезда: `getent hosts monitoring.dda.srv` с
-halogen-хоста, `make mon-check` — `prometheus_remote_storage_samples_pending`
-падает до нуля.
+VLAN мониторинга меняются: DNS-запись (или `/etc/hosts` там, где имя берётся
+оттуда), у приёмника — адрес привязки `VM_WRITE_ADDR` в `deploy/host.env` их же
+репозитория, и правило роутера на `8428`. Наш `.env` при переезде не меняется
+вовсе: в `MON_PUSH_URL` только имя. Проверка после переезда: `getent hosts
+monitoring.dda.srv` с halogen-хоста, `make mon-check` —
+`prometheus_remote_storage_samples_pending` падает до нуля.
 
 ## 9. Что сознательно не сделано
 
@@ -236,11 +261,18 @@ halogen-хоста, `make mon-check` — `prometheus_remote_storage_samples_pend
   но это правка проверенного `config/caddy/Caddyfile.waf` → отдельное решение и
   отдельный прогон, а не приложение к мониторингу.
 - **Alertmanager — и алертов пока нет вовсе** (решение человека 2026-12-13,
-  вопрос 7.9). Правила в `monitoring/host/alerts.yml` остаются: они бесплатны и
-  показывают состояние в веб-UI Prometheus и Grafana, но никуда не доставляются.
+  вопрос 7.9). С переходом на VM к «нет доставки» добавилось «нет и движка»:
+  правила читает `vmalert`, которого на Pi нет, поэтому `monitoring/alerts.yml`
+  сейчас никуда не смонтирован. Он остаётся каноном порогов, а не мёртвым файлом,
+  и при появлении `vmalert` (или Grafana-алертов) переносится туда как есть.
   Возврат к вопросу — когда накопится то, о чём надо знать без просмотра панелей.
-- **auth и TLS приёмника.** Заготовка — `monitoring/host/web-config.yml.example`.
-  До неё приёмник закрыт только `MON_BIND_IP` и правилами роутера.
+- **auth и TLS приёмника — не наша правка, и это надо называть прямо.** Порт 8428
+  в OSS-сборке VictoriaMetrics отдаёт весь её HTTP API и не требует
+  аутентификации: кто достал до порта, тот читает, пишет и удаляет метрики
+  (`/docs/monitoring` README, «Приём метрик»). Порядок усиления там же: сузить
+  `VM_WRITE_ADDR` до адреса интерфейса со стороны halogen-хоста → `nft`-allowlist
+  источников → TLS/mTLS → прокси «только `POST /api/v1/write`». До первого шага
+  приёмник закрыт только правилом роутера и тем, что публичного входа нет.
 - **Метрики GPU и NPU** (`amdgpu_exporter`, ROCm SMI) — это третий проброс
   хостовых устройств в контейнер, то есть ещё одно принятое ограничение
   изоляции; не решено.
@@ -257,42 +289,62 @@ halogen-хоста, `make mon-check` — `prometheus_remote_storage_samples_pend
   просмотра (п. 9 выше);
 - рядом: через неделю после подъёма вернуться к **7.2** и **7.5** — теперь они
   измеримы, и решение просили принимать по числам, а не по строкам лога;
-- **7.10 — ОТКРЫТ с 2026-12-13**: использовать существующий стек Pi или ставить
-  свой Prometheus + Grafana (раздел 11).
+- **7.10 — ЗАКРЫТ 2026-12-13**: приёмник — существующая VictoriaMetrics на Pi,
+  свой Prometheus + Grafana не ставим (раздел 11).
 
-## 11. Что обнаружилось на monitoring.dda.srv (замеры 2026-12-13)
+## 11. Приёмник: что известно про стек на monitoring.dda.srv
 
-`podman ps` под `podman-monitoring@raspberrypi` (это **Raspberry Pi**, arm64):
+Замер `podman ps` под `podman-monitoring@raspberrypi` 2026-12-13 (это
+**Raspberry Pi**, arm64) и репозиторий этого стека — `/docs/monitoring/`
+(`dda2543/monitoring`, Quadlet-юниты, не compose):
 
-| Контейнер | Образ | Порт хоста |
+| Контейнер | Образ (пин из `deploy/podman/images.txt`) | Порт хоста |
 |---|---|---|
-| `victoria-metrics` | `victoriametrics/victoria-metrics@sha256:7fa2cb7f…` | `0.0.0.0:8428` |
-| `victoria-logs` | `victoriametrics/victoria-logs@sha256:f23fd375…` | не опубликован (`9428/tcp`) |
-| `blackbox` | `prom/blackbox-exporter@sha256:11815421…` | не опубликован (`9115/tcp`) |
-| `grafana` | `grafana/grafana@sha256:29478ca8…` | `0.0.0.0:3000` |
+| `victoria-metrics` | `victoriametrics/victoria-metrics:v1.158.0@sha256:7fa2cb7f…` | `@VM_WRITE_ADDR@:8428`, по умолчанию `0.0.0.0:8428` |
+| `victoria-logs` | `victoriametrics/victoria-logs:v1.56.0@sha256:f23fd375…` | не опубликован (`9428/tcp`) |
+| `blackbox` | `prom/blackbox-exporter:v0.30.0@sha256:11815421…` | не опубликован (`9115/tcp`) |
+| `grafana` | `grafana/grafana:13.4.0@sha256:29478ca8…` | `0.0.0.0:3000` |
 
-Что из этого следует:
+Что справочник закрыл из прежнего списка «не проверено»:
 
-- **порт 3000 занят**, а приёмник метрик там уже есть — VictoriaMetrics. Наш
-  `compose.monitoring-host.yaml` (mon-prometheus:9090 + mon-grafana:3000) в лоб
-  не встаёт: это второй TSDB и вторая панель в том же хосте. Вопрос «переиспользовать
-  или ставить своё» — **7.10**, он же блокирует раздел 6;
-- **`~/monitoring` на Pi — отдельный репозиторий человека**, а не клон
-  halogen-stack: отсюда «No rule to make target 'mon-versions'». При варианте (а)
-  из 7.10 клонировать туда может и не потребоваться — весь наш код тогда живёт на
-  halogen-хосте, а на Pi добавляется только источник данных в существующей Grafana;
-- **путь halogen-хост → Pi закрыт**: `curl -m 5 http://<MON_IP>:9090/-/ready` →
-  таймаут 5 с, а не `connection refused`. Таймаут означает «пакет не доходит», то
-  есть меж-VLAN-политика роутера (VLAN 20 → 192.168.100.0/24) или файрвол Pi.
-  Различать так: пробовать порты, которые точно слушают (`:3000`, `:8428`) — если
-  и там таймаут, дело в сети, а не в том, что сервис не запущен;
-- **наш `mon-blackbox` от решения не зависит**: пробы к `10.80.0.1:8731/healthz`
-  и `:443` с Pi сделать нельзя в принципе — оба слушателя торчат только на
-  туннельном адресе WG. Существующий blackbox на Pi пробует своё;
-- **путь remote_write у VictoriaMetrics, совместимость Grafana с VM и чем читать
-  `monitoring/host/alerts.yml`** (у VM правила читает `vmalert`, Prometheus в
-  той связке нет) — здесь НЕ проверены: справочников по VictoriaMetrics в
-  песочнице нет и сети нет. Проверять живыми запросами на Pi, не верой.
+- **remote_write у VM есть и отдельного флага не требует** — приём работает по
+  умолчанию, путь `POST /api/v1/write`. Их `scripts/smoke.mjs` проверяет приём
+  сквозной записью (пустой `POST /api/v1/write` → `400` = «слушает и разбирает»,
+  sentinel через `/api/v1/import/prometheus` → `204`), а не «порт отвечает»;
+- **Grafana с VM совместима штатно**: datasource `victoriametrics`, тип
+  `prometheus`, `url: http://victoria-metrics:8428`. Наш провижининг не нужен,
+  наши серии лягут в ту же базу;
+- **движка правил нет**: `vmalert` в составе стенда отсутствует — отсюда судьба
+  `monitoring/alerts.yml` (п. 9);
+- **`Internal=true` их сети приёму не мешает**: входящее соединение приходит на
+  опубликованный порт хоста Pi, а `Internal` запрещает контейнерам только
+  исходящие. Менять под нас ничего не нужно;
+- **скрейк наших целей их VM не делает**, поэтому `config/vm/scrape.yml` и
+  `deploy/allowed-targets.local.txt` мы не трогаем: у них список целей —
+  единственный источник правды, и его проверяет `scripts/validate.mjs`;
+- **дашборды у них — только провижининг-файлы** (`json/projects/`, один файл на
+  проект, uid = имя файла, `allowUiUpdates=false`), и метрика в панель
+  допускается только подтверждённая `scripts/metrics-inventory.mjs`. Дашборд
+  halogen поэтому пишется после первого прогона и живой инвентаризации метрик,
+  а не заранее;
+- **`~/monitoring` на Pi — репозиторий человека**, а не клон стека: отсюда
+  «No rule to make target 'mon-versions'». Клонировать туда halogen-stack не
+  нужно — весь наш код живёт на halogen-хосте.
+
+Что по-прежнему НЕ проверено (живого VM мы не видели, справочник его не заменяет):
+
+- **имена метрик с двоеточием** (`halogen:`, `llamacpp:`) сквозь remote_write и
+  запрос к VM — проверка в п. 7.5.1;
+- **фактические `VM_WRITE_ADDR` и ретеншен на этом Pi**: значения лежат в
+  `deploy/host.env.local`, которого в репозитории нет;
+- **путь halogen-хост → Pi закрыт**: `curl -m 5 http://<MON_IP>:9090/-/ready`
+  дал таймаут 5 с, а не `connection refused` (замер 2026-12-13, порт тогда был
+  наш). Таймаут = «пакет не доходит»: меж-VLAN-политика роутера (VLAN 20 → сеть
+  Pi) или файрвол Pi. Проверять портами, которые точно слушают (`:3000`,
+  `:8428`) — иначе сеть и неподнятый сервис неотличимы;
+- **наш `mon-blackbox` нужен независимо**: пробы к `10.80.0.1:8731/healthz` и
+  `:443` с Pi в принципе не делаются — оба слушателя торчат только на туннельном
+  адресе WG, а их blackbox сидит в internal и пробует свой стенд.
 
 Про пин образов, попутно подтверждённое: `skopeo inspect --raw
 docker://docker.io/prom/prometheus:latest` отдаёт **OCI index** с платформами

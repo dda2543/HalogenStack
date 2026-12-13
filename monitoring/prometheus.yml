@@ -1,7 +1,11 @@
 # Коллектор на halogen-хосте (compose.monitoring.yaml, сервис mon-collector).
 # Роль: собрать метрики ВНУТРИ podman-сетей и отправить их на monitoring.dda.srv.
 # Правила алертов здесь НЕ живут — они на принимающей стороне, где данные живут
-# долго (monitoring/host/alerts.yml).
+# долго (monitoring/alerts.yml).
+#
+# Приёмник с 2026-12-13 (решение по вопросу 7.10) — НЕ наш Prometheus, а
+# существующая VictoriaMetrics на monitoring.dda.srv, `POST /api/v1/write` на порту
+# 8428. Протокол remote_write тот же, путей и флагов на той стороне мы не трогаем.
 #
 # Про `$VAR`: Prometheus раскрывает переменные окружения в собственном конфиге,
 # а не podman-compose (файл монтируется как есть, compose его не интерполирует).
@@ -18,11 +22,14 @@ global:
     cluster: halogen
 
 remote_write:
-  # http, не https: адрес внутренний (VLAN), а приёмник пока без TLS — см.
-  # monitoring/host/web-config.yml.example и docs/admin-monitoring.md §6.
+  # http, не https: адрес внутренний (VLAN), а TLS у приёмника не включён — у
+  # VictoriaMetrics в OSS-сборке нет ни TLS по умолчанию, ни аутентификации
+  # (/docs/monitoring README, «Приём метрик»). Усиление — сузить адрес привязки и
+  # правило роутера, порядок: docs/admin-monitoring.md п. 6.
   - url: $MON_PUSH_URL
-    # При пустых значениях заголовок уходит пустым; приёмник без auth его
-    # игнорирует. Включается вместе с web-config.yml на той стороне.
+    # При пустых значениях заголовок уходит пустым и VM его игнорирует (auth в OSS
+    # нет). Заготовка на тот случай, если перед VM появится прокси «только
+    # POST /api/v1/write» — он единственный умеет требовать пароль.
     basic_auth:
       username: $MON_PUSH_USER
       password: $MON_PUSH_PASS

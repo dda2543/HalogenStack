@@ -29,8 +29,8 @@
 | 5 | waf-firewall | фильтрация входящего трафика |
 | 6 | egress-proxy | squid: единственный маршрут web-ui наружу (whitelist + GET) |
 
-Мониторинг (сервер `monitoring.dda.srv` появился 2026-12-13): node-exporter,
-blackbox-exporter, prometheus, grafana — каркас в `docs/admin-monitoring.md`.
+Мониторинг (сервер `monitoring.dda.srv` появился 2026-12-13): у нас — node-exporter,
+blackbox-exporter, коллектор; приёмник, Grafana и прощик на Pi — чужие (7.10).
 
 ### 1.2 Зафиксированные решения (2026-10-25)
 
@@ -217,8 +217,9 @@ blackbox-exporter, prometheus, grafana — каркас в `docs/admin-monitorin
   halogen-хосте скрейпит цели внутри podman-сетей и сам отправляет `remote_write`
   на `monitoring.dda.srv` (Raspberry Pi, arm64); входящих слушателей не добавлено,
   «ровно два проброса» не тронуты. Сам коллектор с исходящим маршрутом внутри
-  `internal` — **четвёртое принятое ограничение изоляции** (7.8), алерты никуда не
-  доставляются (7.9). Каркас и цена решения — `docs/admin-monitoring.md`.
+  `internal` — **четвёртое принятое ограничение изоляции** (7.8); алертов нет
+  (7.9); приёмник — уже стоящая на Pi VictoriaMetrics, `/api/v1/write` на 8428,
+  своё не ставим (7.10). Каркас и цена решения — `docs/admin-monitoring.md`.
 
 ## 2. Режим работы
 
@@ -289,6 +290,7 @@ blackbox-exporter, prometheus, grafana — каркас в `docs/admin-monitorin
 | `/docs/halogen-server/` | Родственный движок (Qwen3.8-27B, `ghcr.io/peonist-ai/halogen`). Не целевой компонент стека — справочный. |
 | `/docs/open-webui/` | WebUI (Open WebUI, форк-подобный upstream). Целевой компонент. |
 | `/docs/caddy/` | Исходники Caddy v2 — источник фактов о поведении `forward_auth`, матчеров и `rewrite` (сеть для поиска по GitHub недоступна). |
+| `/docs/monitoring/` | **Репозиторий человека** (`dda2543/monitoring`) — стек на `monitoring.dda.srv` (VictoriaMetrics, VictoriaLogs, Grafana, blackbox; Quadlet). Справочник по приёмнику метрик: путь приёма, порты, пины. Не наша кодовая база. |
 
 ## 5. Установленные технические факты
 
@@ -602,7 +604,7 @@ blackbox-exporter, prometheus, grafana — каркас в `docs/admin-monitorin
 | 7.7 | CRS по телу чата: порог набирают штатные сообщения | **закрыт 2026-12-11**: путь чата в детект без блокировки (`ctl:ruleEngine=DetectionOnly`), свип под `On` подтвердил (чат 401 при правилах в логе, остальное 403); в браузере ещё нет — `docs/admin-waf-preflight.md` п. 8.3 |
 | 7.8 | `mon-collector` — контейнер с исходящим маршрутом внутри `internal` | **закрыт 2026-12-13**: принято как четвёртое ограничение изоляции (§1.2); сузить nft/роутером можно позже, необходимости нет |
 | 7.9 | Куда слать алерты (Alertmanager в каркасе нет) | **закрыт 2026-12-13**: доставки нет, правила видны в UI Prometheus и Grafana; возврат — когда появится то, о чём надо знать без просмотра |
-| 7.10 | На monitoring.dda.srv уже стоит свой стек (VictoriaMetrics, VictoriaLogs, Grafana :3000, blackbox) — переиспользовать или ставить наш Prometheus+Grafana | **открыт с 2026-12-13**: блокирует подъём приёмника и `MON_PUSH_URL`; замеры — `docs/admin-monitoring.md` п. 11 |
+| 7.10 | На monitoring.dda.srv уже стоит свой стек (VictoriaMetrics, VictoriaLogs, Grafana :3000, blackbox) — переиспользовать или ставить наш Prometheus+Grafana | **закрыт 2026-12-13**: переиспользуем VM (`/api/v1/write`, 8428); наш приёмник удалён из репозитория, `MON_PUSH_URL` — на 8428 |
 
 ## 8. Соглашения
 
@@ -642,8 +644,9 @@ blackbox-exporter, prometheus, grafana — каркас в `docs/admin-monitorin
   чек-лист §B зелёный, Wi-Fi в тот же день выключен). Осталось одно: при открытии
   WAN сменить `PUBLIC_BIND_IP` с туннельного адреса на адрес VLAN 20.
 - Стек мониторинга: каркас 2026-12-13 (`docs/admin-monitoring.md`, push на
-  `monitoring.dda.srv`). Не сделано: метрики Caddy, Alertmanager, auth приёмника,
-  пин образов по digest, GPU-метрики.
+  VictoriaMetrics Pi). Не сделано: путь halogen-хост → Pi, пин коллектора
+  release-тегом, дашборд halogen (только после инвентаризации метрик), `vmalert`
+  для правил, метрики Caddy, Alertmanager, GPU-метрики.
 - Публичный запуск WebUI требует: DNS-запись ai.dda2543.ru → IP сервера,
   certbot на хосте (через make), затем включение публичного входа. Сюда же —
   сузить `CORS_ALLOW_ORIGIN` с `*` (дефолт образа Open WebUI, предупреждает при

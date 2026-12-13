@@ -14,9 +14,15 @@
 # данные remote_write'ом. Схема, цена и что сознательно не сделано —
 # docs/admin-monitoring.md.
 #
-# ВНИМАНИЕ: версии образов ниже — `latest`, и это НЕ готово к бою. Агент сети не
-# имеет (CLAUDE.md §3) и теги не проверял; пин по digest обязателен, порядок —
-# docs/admin-monitoring.md §5 (тот же приём, что с digest у squid в compose.yaml).
+# Пин проставлен 2026-12-13. Тега за `latest` в `podman images` не видно, а
+# реестр агенту недоступен (CONNECT на hub.docker.com прокси не пропускает),
+# поэтому версии сняты с самих бинарников: `podman run --rm <образ> --version`.
+# Это release-теги, а не digest: `prom/*` выпущенные теги не пересобирают, в
+# отличие от мутабельного `6.6-24.04_beta` у squid (там digest и нужен). Порядок
+# и основания — docs/admin-monitoring.md §5.
+#
+# Сверка со стендом мониторинга: blackbox-exporter v0.30.0 совпал с их пином
+# (`deploy/podman/images.txt`), prometheus и node-exporter на Pi не используются.
 name: halogen-stack
 
 networks:
@@ -32,7 +38,7 @@ volumes:
 
 services:
   mon-node-exporter:
-    image: docker.io/prom/node-exporter:latest
+    image: docker.io/prom/node-exporter:v1.13.1
     container_name: halogen-mon-node
     restart: unless-stopped
     networks: [monitoring]
@@ -60,7 +66,7 @@ services:
       - ${MON_TEXTFILE_DIR:-./monitoring/textfile}:/textfile:z
 
   mon-blackbox:
-    image: docker.io/prom/blackbox-exporter:latest
+    image: docker.io/prom/blackbox-exporter:v0.30.0
     container_name: halogen-mon-blackbox
     restart: unless-stopped
     networks: [monitoring]
@@ -76,7 +82,7 @@ services:
       - ./monitoring/blackbox.yml:/etc/blackbox_exporter/config.yml:ro,z
 
   mon-collector:
-    image: docker.io/prom/prometheus:latest
+    image: docker.io/prom/prometheus:v3.17.0
     container_name: halogen-mon-collector
     restart: unless-stopped
     # internal — затем, чтобы скрейкать halogen-flash-server:8731/metrics (у

@@ -114,9 +114,27 @@ monitoring-хоста нет с 2026-12-13: приёмник там чужой �
 
 ## 5. Пин образов — обязательный шаг перед боем
 
-Пинить надо только коллектор: в `compose.monitoring.yaml` три образа указаны как
-`latest`, и это осознанная незавершённость каркаса (агент сети не имеет, теги не
-проверял — CLAUDE.md §3; сочинять версии «по памяти» здесь не принято).
+Пинить надо только коллектор: приёмник поднимается не нашим compose. Каркас
+долго держал три образа как `latest` — осознанная незавершённость (агент сети не
+имеет, теги не проверял — CLAUDE.md §3; сочинять версии «по памяти» здесь не
+принято). **Запинен 2026-12-13**: `prom/prometheus:v3.17.0`,
+`prom/node-exporter:v1.13.1`, `prom/blackbox-exporter:v0.30.0`.
+
+Как снимается тег, если образ взят как `latest` — `podman images` его не печатает
+(там только id манифеста и возраст), а реестр агенту недоступен: `CONNECT
+hub.docker.com:443` через `HTTP_PROXY` прокси не пропускает. Авторитативный
+источник — сам бинарник, сети не требует:
+
+```bash
+podman run --rm docker.io/prom/prometheus:latest --version | head -1
+podman run --rm docker.io/prom/node-exporter:latest --version | head -1
+podman run --rm docker.io/prom/blackbox-exporter:latest --version | head -1
+```
+
+Entrypoint у всех трёх — сам экспортёр, `--version` не требует ни конфига, ни
+монтирований. Попутно: `blackbox-exporter v0.30.0` совпал с пином стенда
+(ниже), `prometheus` и `node-exporter` на Pi не используются — подгонять их под
+нас не нужно.
 
 **Приёмник запинен без нас и нас не касается.** В `deploy/podman/images.txt`
 чужого репозитория — `victoria-metrics:v1.158.0`, `victoria-logs:v1.56.0`,

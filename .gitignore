@@ -6,3 +6,7 @@ secrets/*
 cache/
 data/
 *.tmp
+# textfile-коллектор node-exporter: содержимое (wg-metrics.prom) генерируется
+# root-кроном на хосте, в git не ездит. Каталог при этом обязан быть в репозитории.
+monitoring/textfile/*
+!monitoring/textfile/.gitkeep

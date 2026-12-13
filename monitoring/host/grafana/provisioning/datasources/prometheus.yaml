@@ -1,0 +1,13 @@
+# Провижиненный источник данных Grafana (мониторинг-хост).
+# Имя — container_name Prometheus'а: podman разрешает имена контейнеров внутри
+# общей сети `mon`, адреса нигде не фигурируют (переезд monitoring.dda.srv через
+# неделю поэтому на панель не влияет).
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://mon-prometheus:9090
+    isDefault: true
+    editable: false

@@ -1,0 +1,95 @@
+# Коллектор на halogen-хосте (compose.monitoring.yaml, сервис mon-collector).
+# Роль: собрать метрики ВНУТРИ podman-сетей и отправить их на monitoring.dda.srv.
+# Правила алертов здесь НЕ живут — они на принимающей стороне, где данные живут
+# долго (monitoring/host/alerts.yml).
+#
+# Про `$VAR`: Prometheus раскрывает переменные окружения в собственном конфиге,
+# а не podman-compose (файл монтируется как есть, compose его не интерполирует).
+# Значения приходят из environment в compose.monitoring.yaml, те — из .env.
+# Поэтому адрес и пароль в этом файле не записаны: при пустом MON_PUSH_URL
+# Prometheus не поднимется, а `make mon-up` падает раньше на GUARD_MON_PUSH.
+
+global:
+  scrape_interval: 30s
+  # Лейбл придётся ко всем сериям и на принимающей стороне: когда появится второй
+  # хост (а monitoring.dda.srv переезжает в VLAN мониторинга — появится),
+  # различать источники будет нечем.
+  external_labels:
+    cluster: halogen
+
+remote_write:
+  # http, не https: адрес внутренний (VLAN), а приёмник пока без TLS — см.
+  # monitoring/host/web-config.yml.example и docs/admin-monitoring.md §6.
+  - url: $MON_PUSH_URL
+    # При пустых значениях заголовок уходит пустым; приёмник без auth его
+    # игнорирует. Включается вместе с web-config.yml на той стороне.
+    basic_auth:
+      username: $MON_PUSH_USER
+      password: $MON_PUSH_PASS
+    queue_config:
+      # 2d ретенции на коллекторе — это и есть запас на простой приёмника.
+      max_samples_per_send: 2000
+
+scrape_configs:
+  # Главное. У halogen-flash-server /metrics есть всегда, отдельного флага нет
+  # (/docs/halogen-flash-server/docs/api.md, таблица метрик в
+  # /docs/halogen-flash-server/docs/codex.md): пул KV, ветвления prompt-кэша,
+  # дисковый слой, очереди. Именно этих чисел не хватало для вопросов 7.2 и 7.5.
+  # Скрейк идёт по имени сервиса внутри сети `internal`, наружу не выходит.
+  # ВНИМАНИЕ: при включении HALOGEN_API_KEY (roadmap §9) проверить, открыт ли
+  # /metrics без ключа — в api.md «always open, even with an API key set»
+  # заявлено только для /health.
+  - job_name: halogen
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["halogen-flash-server:8731"]
+
+  # Хост: CPU, RAM, разделы (в том числе /srv/halogen-cache), файловые дескрипторы,
+  # плюс textfile-часть про WG-хендшейки.
+  - job_name: node
+    static_configs:
+      - targets: ["mon-node-exporter:9100"]
+
+  # Пробуем то, что и так слушает: LAN/WG-адрес хоста (8731 от reverse-proxy и
+  # 443 от waf). Новых слушателей это не добавляет — blackbox сидит в сети
+  # `monitoring` и ходит на адрес хоста как обычный клиент.
+  # Цель берётся из $LAN_IP: с 2026-12-10 это туннельный адрес WG, и в репозиторий
+  # он не пишется (CLAUDE.md §8). Схема http/https обязательна: без неё blackbox
+  # сам подставляет http:// и проба 443 ушла бы plaintext'ом.
+  # Разбор «какой именно probe_* означает что» — docs/admin-monitoring.md §4.
+  - job_name: blackbox-lan
+    metrics_path: /probe
+    params:
+      module: [http_2xx_halogen]
+    static_configs:
+      - targets: ["http://$LAN_IP:8731/healthz"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: mon-blackbox:9115
+
+  # Публичный путь (waf → web-ui). Отдельный модуль, потому что публичный Host
+  # задаётся в blackbox.yml: с ним Caddy выбирает правильный handle, а при
+  # self-signed сертификате предполёта проверка цепи выключена там же.
+  - job_name: blackbox-public
+    metrics_path: /probe
+    params:
+      module: [https_2xx_public]
+    static_configs:
+      - targets: ["https://$LAN_IP:443/"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: mon-blackbox:9115
+
+  # Сам коллектор: сколько у него своих скрейков и не отстал ли remote_write
+  # (prometheus_remote_storage_samples_pending / failed_total).
+  - job_name: collector
+    static_configs:
+      - targets: ["localhost:9090"]

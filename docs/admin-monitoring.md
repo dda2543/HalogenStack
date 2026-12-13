@@ -1,0 +1,208 @@
+# Мониторинг: коллектор на halogen-хосте и приёмник на monitoring.dda.srv
+
+Каркас создан 2026-12-13 (решение человека о направлении — push, а не pull).
+Сервер мониторинга появился в тот же день: `monitoring.dda.srv`, пока на
+временном адресе, через неделю переезжает в VLAN мониторинга. `waf-firewall`
+сюда не переезжает — остаётся на halogen-хосте.
+
+**Статус: ни один контейнер этого файла ещё не поднимался.** Агент не проверял
+ни сборки образов, ни поведения (в песочнице нет `podman` и нет сети, CLAUDE.md
+§3). Раздел 7 — чек-лист первого прогона, он обязателен до того, как мониторинг
+начнёт на что-то опираться.
+
+## 1. Что это решает
+
+До сих пор состояние сервера читалось двумя способами: глазами по логу
+(`scripts/check.sh`, `scripts/diag-stall.sh`) и постфактум по выгрузкам. Из-за
+этого два открытых решения упёрлись в отсутствие чисел:
+
+- **7.2 (давить ли KV-пул)** — решение просили принимать по точному признаку
+  обреза, а признак был только строкой в логе и обнулялся при пересоздании
+  контейнера.
+- **7.5 (лок весов)** — признак механизма (`gpu_queues_evicted`) тоже жил только
+  в per-request строках.
+
+У `halogen-flash-server` есть штатный `GET /metrics` в формате Prometheus,
+«always on, no flag» (`/docs/halogen-flash-server/docs/api.md`, таблица метрик в
+`/docs/halogen-flash-server/docs/codex.md`). Он и есть смысл всей конструкции:
+остальное (хост, проб портов, WG) — фон, на котором эти числа читаются.
+
+## 2. Топология: почему push
+
+```
+  halogen-хост (VLAN 20)                            monitoring.dda.srv
+ ┌───────────────────────────────────────────┐     ┌─────────────────────────┐
+ │ podman-сеть internal (без шлюза)          │     │                         │
+ │   halogen-flash-server:8731  /metrics     │◄скрейк  mon-prometheus :9090 │
+ │   (web-ui, auth-provider — тоже видны)    │     │   /api/v1/write         │
+ │              ▲                            │     │   + alerts.yml          │
+ │ podman-сеть monitoring (bridge, со шлюзом)│     │   mon-grafana    :3000  │
+ │   mon-node-exporter :9100                 │     │                         │
+ │   mon-blackbox      :9115                 │     └─────────────────────────┘
+ │   mon-collector (prometheus) ─────────────┼──remote_write──► (только наружу)
+ └───────────────────────────────────────────┘
+      новых входящих слушателей на хосте НЕ добавлено
+```
+
+**Pull (Prometheus скрейпит halogen-хост) означал бы входящее соединение на
+halogen-хост** — то есть третий-четвёртый опубликованный порт, против
+зафиксированного «ровно два проброса» (CLAUDE.md §1.2). Push стоит дороже в
+другом месте, и это надо называть прямо:
+
+- `mon-collector` — **второй контейнер в стеке с исходящим маршрутом** (первый —
+  `egress-proxy`), и он же сидит в `internal`, то есть видит `halogen`,
+  `web-ui` и `internal-auth-provider` как соседи.
+- Ограничение «только до monitoring.dda.srv» подменой адреса в `.env` не
+  достигается: у bridge-сети общий NAT через хост. Реальное ограничение —
+  правило на хосте (`nft` по подсети коллектора, прогонять и подбирать по
+  `nft list ruleset`) или на роутере. Это **не сделано**, и это отдельное
+  решение человека — вопрос 7.8 в `/notes/questions.md`.
+- То, что уходит наружу — только сами метрики: числа, имена томов, версии,
+  имена хостов. Содержимого разговоров в этих метриках нет.
+
+## 3. Состав
+
+| Файл | Где выполняется | Что |
+|---|---|---|
+| `compose.monitoring.yaml` | halogen-хост | `mon-node-exporter`, `mon-blackbox`, `mon-collector`; поднимается вместе с фазой 1 (`name: halogen-stack`) |
+| `monitoring/prometheus.yml` | halogen-хост | цели скрейка + `remote_write`; адрес и пароль приходят из окружения (`$MON_PUSH_URL`), в файле их нет |
+| `monitoring/blackbox.yml` | halogen-хост | модули проб: LAN-путь 8731 и публичный 443 |
+| `scripts/mon-wg-textfile.sh` | halogen-хост, **root-крон** | WG-хендшейки в textfile-каталог node-exporter |
+| `compose.monitoring-host.yaml` | monitoring.dda.srv | `mon-prometheus` (приёмник) + `mon-grafana` |
+| `monitoring/host/prometheus.yml` | monitoring.dda.srv | конфиг приёмника: чужих скрейков нет, только `rule_files` |
+| `monitoring/host/alerts.yml` | monitoring.dda.srv | правила; живут там, где данные хранятся 30 суток |
+| `monitoring/host/grafana/provisioning/` | monitoring.dda.srv | источник данных Grafana |
+| `monitoring/host/web-config.yml.example` | monitoring.dda.srv | заготовка basic auth + TLS (не подключена) |
+
+Цели `make`: `mon-up`, `mon-down`, `mon-ps`, `mon-logs`, `mon-check`,
+`mon-versions` — на halogen-хосте; `mon-host-up`, `mon-host-down`,
+`mon-host-ps`, `mon-host-check` — на monitoring.dda.srv.
+
+## 4. Что мониторится и на что это отвечает
+
+| Источник | Метрика | Зачем |
+|---|---|---|
+| halogen `/metrics` | `halogen:kv_pool_waiting_for_room`, `llamacpp:kv_cache_usage_ratio` | вопрос 7.2: ждать места или нет |
+| halogen `/metrics` | `halogen:cache_disk_enabled`, `cache_disk_bytes`, `cache_disk_budget_bytes` | единственный надёжный признак, что дисковый слой принят движком (отвергнутая ФС без direct I/O молча остаётся в RAM — CLAUDE.md §5) |
+| halogen `/metrics` | `halogen:cache_evicted_total`, `cache_stats_age_seconds` | вытеснения и устаревание отчёта кэша |
+| halogen `/metrics` | `halogen:gpu_queues_evicted_seconds_total` | вопрос 7.5 (лок весов) |
+| halogen `/metrics` | `halogen:engine_up`, `queue_wait_longest_seconds`, `queue_gave_up_total` | жив ли движок, а не только front end |
+| node-exporter | `node_memory_MemAvailable_bytes`, `node_filesystem_avail_bytes` | запас под рост KV-пула; `/srv/halogen-cache` и `/` |
+| node-exporter (textfile) | `halogen_wg_peers_stale` | путь агентов мёртв раньше, чем это заметят пользователи |
+| blackbox | `probe_success`, `probe_status_code` | 8731 с LAN/WG-пути (`/healthz` = 200) и 443 публичным `Host` |
+| blackbox | `probe_ssl_earliest_cert_expiry` | срок сертификата (сейчас там self-signed предполёта — алерт загорится сразу) |
+| сам коллектор | `prometheus_remote_storage_samples_pending` | monitoring.dda.srv лёг, и метрики начинают теряться |
+
+Единицы `llamacpp:kv_cache_usage_ratio` (0…1 или 0…100) справочник не говорит —
+проверить первым прогоном, п. 7.5 ниже, иначе порог алерта бессмысленный.
+
+## 5. Пин образов — обязательный шаг перед боем
+
+В обоих compose-файлах образы указаны как `latest`, и это осознанная
+незавершённость каркаса: агент теги не проверял (сети нет), а сочинять версии
+«по памяти» в этом репозитории не принято. Порядок:
+
+1. `make mon-versions` на halogen-хосте и `podman images` на
+   monitoring.dda.srv — какие digest'ы реально подтянулись;
+2. заменить `latest` на digest по образцу пина squid в `compose.yaml`
+   (`skopeo inspect docker://docker.io/prom/prometheus:latest` → `Digest`);
+3. прогнать раздел 7 заново после пина.
+
+Отдельно: `--web.enable-remote-write-receiver` есть и в 2.x, и в 3.x линейки
+Prometheus, но при пине на 3.x стоит убедиться флагом `mon-host-check` — он
+печатает флаги из API самого приёмника.
+
+## 6. Развёртывание
+
+**Сначала приёмник, потом коллектор** — иначе `remote_write` упирается в
+недоступный адрес и коллектор стартует с ошибками.
+
+На monitoring.dda.srv:
+
+1. клон репозитория, `cp .env.example .env`, заполнить `MON_BIND_IP` (адрес
+   этого хоста в сети, откуда до него есть путь с halogen-хоста) и
+   `GRAFANA_ADMIN_PASSWORD`;
+2. `make mon-host-up`, затем `make mon-host-check`;
+3. правила роутера: halogen-хост → `MON_BIND_IP:9090`. Обратного направления не
+   нужно — это push.
+
+На halogen-хосте:
+
+1. в `.env` — `MON_PUSH_URL` (только именем, см. раздел 8) и, если нужен
+   WG-график, `MON_TEXTFILE_DIR`;
+2. `getent hosts monitoring.dda.srv` — имя обязано разлагаться **с хоста**:
+   контейнеры наследуют резолвер хоста. `.srv` — зарезервированная зона
+   (RFC 6761), публичные резолверы её не отдадут, поэтому источник имени —
+   внутренний DNS роутера (тот же приём, что `halogen-server.local`, вопрос 7.4
+   CLAUDE.md) или запись в `/etc/hosts`;
+3. `make mon-up` (поднимает и фазу 1: это тот же compose-проект;
+   пересоздаются только контейнеры с изменившейся конфигурацией), затем
+   `make mon-check`;
+4. WG-хендшейки (опционально): создать каталог и root-крон — шапка
+   `scripts/mon-wg-textfile.sh`.
+
+## 7. Проверка первого прогона
+
+1. `make mon-host-ps` — `mon-prometheus` и `mon-grafana` в `Up`;
+2. `make mon-host-check` — `/-/ready` без ошибки и в флагах
+   `enable-remote-write-receiver: true`;
+3. Grafana (`http://MON_BIND_IP:3000`) — источник данных Prometheus проверен,
+   `Explore` отдаёт `up`;
+4. `make mon-check` на halogen-хосте — в ответе `query?query=up` все четыре
+   цели равны `1` (`halogen`, `node`, `blackbox-*`, `collector`);
+5. единицы: `podman exec halogen-mon-collector wget -qO-
+   'http://localhost:9090/api/v1/query?query=llamacpp:kv_cache_usage_ratio'` —
+   если значение больше 1, поправить порог `KVPoolNearFull` в
+   `monitoring/host/alerts.yml`;
+6. дисковый слой: `halogen:cache_disk_enabled == 1` (иначе алерт
+   `CacheDiskTierOff` — и это правда, а не ложняк);
+7. правила на приёмнике: `…/api/v1/rules` перечисляет группы
+   `halogen-engine`, `kv-pool-and-cache`, `prompt-cache-disk`, `host`,
+   `probes-and-shipping`;
+8. `probe_success == 1` по обеим пробам; `probe_status_code` на публичной —
+   200/302, а не 403 (403 здесь означал бы, что проба пришла с неправильным
+   `Host`);
+9. Grafana на `read_only` не упала (в `compose.monitoring-host.yaml` это
+   помечено как непроверенное);
+10. выключить приёмник (`make mon-host-down`), подождать 20 минут, включить —
+    `RemoteWriteBacklog` должен был загореться и погаснуть, а пропущенные
+    метрики доехать до приёмника.
+
+## 8. Переезд адреса monitoring.dda.srv
+
+Адрес хоста в репозитории отсутствует намеренно — везде имя. При переезде в
+VLAN мониторинга меняются только: DNS-запись (или `/etc/hosts` там, где имя
+берётся оттуда) и, если меняется интерфейс приёмника, `MON_BIND_IP` в `.env`
+monitoring-хоста. Проверка после переезда: `getent hosts monitoring.dda.srv` с
+halogen-хоста, `make mon-check` — `prometheus_remote_storage_samples_pending`
+падает до нуля.
+
+## 9. Что сознательно не сделано
+
+- **Метрики Caddy (waf и reverse-proxy).** У Caddy `/metrics` висит на admin API
+  (`admin.api.metrics`, `/docs/caddy/modules/metrics/adminmetrics.go`), а admin
+  по умолчанию слушает `localhost:2019` **внутри** контейнера
+  (`/docs/caddy/admin.go`). Наружу его выводить нельзя: там же `/config`,
+  `/load` и `/stop`. Правильный путь — модуль `http.handlers.metrics`
+  (`/docs/caddy/modules/metrics/metrics.go`) отдельным листенером в Caddyfile,
+  но это правка проверенного `config/caddy/Caddyfile.waf` → отдельное решение и
+  отдельный прогон, а не приложение к мониторингу.
+- **Alertmanager.** Куда слать алерты — решение человека; пока правила видны в
+  Prometheus и Grafana.
+- **auth и TLS приёмника.** Заготовка — `monitoring/host/web-config.yml.example`.
+  До неё приёмник закрыт только `MON_BIND_IP` и правилами роутера.
+- **Метрики GPU и NPU** (`amdgpu_exporter`, ROCm SMI) — это третий проброс
+  хостовых устройств в контейнер, то есть ещё одно принятое ограничение
+  изоляции; не решено.
+- **Автоподъём.** Юнитов systemd не заводим — решение 2026-12-02 (CLAUDE.md
+  §1.2) распространяется и на мониторинг: всё поднимается `make`'ом вручную.
+
+## 10. Открытые вопросы
+
+Полные формулировки — `/notes/questions.md`:
+
+- **7.8** — принимать ли `mon-collector` как четвёртое принятое ограничение
+  изоляции (контейнер с исходящим маршрутом внутри `internal`) или ограничивать
+  его `nft`/роутером;
+- **7.9** — канал доставки алертов и кто их читает;
+- рядом: через неделю после подъёма вернуться к 7.2 и 7.5 — теперь они измеримы.

@@ -1,0 +1,24 @@
+# Prometheus на monitoring.dda.srv — принимающая сторона.
+# Скрейков чужих целей здесь НЕТ и не будет: данные приходят push'ем
+# (remote_write с halogen-хоста), входящих соединений на halogen-хост не нужно.
+# Канон: docs/admin-monitoring.md §2.
+
+global:
+  # 60 с вместо 30: на этой стороне данные уже приехавшие, частота скрейка
+  # влияет только на кардиальность и размер TSDB.
+  scrape_interval: 60s
+  external_labels:
+    # Серии с halogen-хоста приезжают со своими лейблами (cluster="halogen"),
+    # external_labels на приём на них не влияет; этот — про саму принимающую
+    # сторону, на случай второго хоста в VLAN мониторинга.
+    side: monitoring
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # Только себя: по этим сериям видно, жив ли сам приёмник и не отстал ли приём
+  # (prometheus_remote_write_received_*).
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

@@ -1,0 +1,110 @@
+# halogen-stack, фаза 3: сбор метрик с этого хоста и отправка на monitoring.dda.srv.
+# Поднимается ВМЕСТЕ с compose.yaml — тот же проект (`name: halogen-stack`), поэтому
+# сеть `internal` здесь та же самая, что у halogen-flash-server, и отдельного
+# external-подключения не нужно (тот же приём, что у compose.public.yaml):
+#   make mon-up    (= podman-compose -f compose.yaml -f compose.monitoring.yaml up -d)
+#
+# ПОЧЕМУ PUSH, А НЕ PULL (решение человека 2026-12-13). Prometheus живёт на
+# отдельном хосте monitoring.dda.srv, а любой скрейк — это ВХОДЯЩЕЕ соединение на
+# этот хост. Входящих слушателей здесь не добавляем: их ровно два (8731 от
+# reverse-proxy и 443 от waf, CLAUDE.md §1.2), и третий — это четвёртое принятое
+# ограничение изоляции, которого решение просило избежать. Поэтому коллектор
+# скрейпит цели ВНУТРИ podman-сетей (наружу не слушает ничего) и сам отправляет
+# данные remote_write'ом. Схема, цена и что сознательно не сделано —
+# docs/admin-monitoring.md.
+#
+# ВНИМАНИЕ: версии образов ниже — `latest`, и это НЕ готово к бою. Агент сети не
+# имеет (CLAUDE.md §3) и теги не проверял; пин по digest обязателен, порядок —
+# docs/admin-monitoring.md §5 (тот же приём, что с digest у squid в compose.yaml).
+name: halogen-stack
+
+networks:
+  # Единственная сеть файла со шлюзом. Нужна ровно на один маршрут: remote_write
+  # на monitoring.dda.srv. Это второй контейнер в стеке с исходящим маршрутом
+  # (первый — egress-proxy), и он же сидит в `internal` — разбор риска и вариант
+  # ограничения nft'ом: docs/admin-monitoring.md §2.
+  monitoring:
+    driver: bridge
+
+volumes:
+  mon_tsdb:
+
+services:
+  mon-node-exporter:
+    image: docker.io/prom/node-exporter:latest
+    container_name: halogen-mon-node
+    restart: unless-stopped
+    networks: [monitoring]
+    # Портов на хосте НЕТ: скрейпит его только mon-collector по сети `monitoring`.
+    # Хостовые метрики берутся из примонтированного корня: канонический приём
+    # node_exporter — `--path.rootfs=/host` поверх bind-монта `/` с rslave
+    # (тогда /host/proc и /host/sys — настоящие proc/sys хоста, а не контейнера).
+    # Наружу уходит только то, что умеют метрики: числа, лейблы томов, имя хоста.
+    command:
+      - --path.rootfs=/host
+      - --collector.textfile.directory=/textfile
+      # hwmon и nvme в rootless-контейнере отваливаются на правах и шумят в лог;
+      # температура и SMART здесь не нужны — за ними следит хост.
+      - --no-collector.hwmon
+      - --no-collector.nvme
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /:/host:ro,rslave
+      # textfile-коллектор: сюда root-крон хоста кладёт WG-хендшейки
+      # (scripts/mon-wg-textfile.sh), node_exporter подхватывает их без рестарта.
+      - ${MON_TEXTFILE_DIR:-./monitoring/textfile}:/textfile:z
+
+  mon-blackbox:
+    image: docker.io/prom/blackbox-exporter:latest
+    container_name: halogen-mon-blackbox
+    restart: unless-stopped
+    networks: [monitoring]
+    # Портов на хосте нет; скрейк — mon-collector.
+    # Модули в конфиге — только tcp_connect и http: ICMP потребовал бы CAP_NET_RAW,
+    # а `cap_drop: [ALL]` здесь — осознанно.
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./monitoring/blackbox.yml:/etc/blackbox_exporter/config.yml:ro,z
+
+  mon-collector:
+    image: docker.io/prom/prometheus:latest
+    container_name: halogen-mon-collector
+    restart: unless-stopped
+    # internal — затем, чтобы скрейкать halogen-flash-server:8731/metrics (у
+    # движка этот маршрут есть всегда, флага не требует:
+    # /docs/halogen-flash-server/docs/api.md и codex.md «Observability»).
+    # monitoring — единственный путь наружу, и то ровно до monitoring.dda.srv.
+    # Наружу коллектор НЕ слушает ничего: 9090 не публикуется.
+    networks: [internal, monitoring]
+    # Аргументы — вместо `command: prometheus …`: entrypoint образа уже
+    # /bin/prometheus, поэтому здесь только флаги.
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # Коллектор — транспорт, а не хранилище: двух суток хватает пережить простой
+      # monitoring.dda.srv, и не больше (дальше — remote write queue и лаг).
+      - --storage.tsdb.retention.time=2d
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z
+      - mon_tsdb:/prometheus
+    environment:
+      # Значения читает сам Prometheus: он раскрывает `$VAR` в своём конфиге из
+      # окружения контейнера (docs/admin-monitoring.md §3). Так адрес и пароль
+      # не попадают в файл конфига, а приходят из .env через compose.
+      LAN_IP: ${LAN_IP:?LAN_IP не задан — blackbox не знает, что пробовать}
+      MON_PUSH_URL: ${MON_PUSH_URL:?MON_PUSH_URL не задан — remote_write некуда слать}
+      MON_PUSH_USER: ${MON_PUSH_USER:-}
+      MON_PUSH_PASS: ${MON_PUSH_PASS:-}

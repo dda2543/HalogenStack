@@ -182,5 +182,5 @@
 
 WireGuard-туннель для пути агентов + VLAN-containment (решение принято,
 реализация — вне репозитория, см. §3.1) → `HALOGEN_API_KEY` на halogen →
-мониторинг (metrics-waf, node-exporter, blackbox-exporter, prometheus,
-grafana) → опционально OIDC для Open WebUI.
+мониторинг (каркас 2026-12-13: `docs/admin-monitoring.md`, push на
+`monitoring.dda.srv`; метрики Caddy — ещё нет) → опционально OIDC для Open WebUI.

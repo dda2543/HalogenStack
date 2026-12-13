@@ -29,8 +29,8 @@
 | 5 | waf-firewall | фильтрация входящего трафика |
 | 6 | egress-proxy | squid: единственный маршрут web-ui наружу (whitelist + GET) |
 
-На будущее (возможно, на отдельном сервере мониторинга): metrics-waf,
-node-exporter, blackbox-exporter, prometheus, grafana.
+Мониторинг (сервер `monitoring.dda.srv` появился 2026-12-13): node-exporter,
+blackbox-exporter, prometheus, grafana — каркас в `docs/admin-monitoring.md`.
 
 ### 1.2 Зафиксированные решения (2026-10-25)
 
@@ -213,6 +213,10 @@ node-exporter, blackbox-exporter, prometheus, grafana.
   операция (не проверялось; смотреть `sudo aa-status` и `podman info -f json` →
   `.Host.Security.apparmorEnabled`). Повод вернуться: публичный вход включён и
   `ipc: host` остаётся надолго (§6 п. 7).
+- **Мониторинг: направление — push** (решение человека 2026-12-13). Коллектор на
+  halogen-хосте скрейпит цели внутри podman-сетей и сам отправляет `remote_write`
+  на `monitoring.dda.srv`; входящих слушателей не добавлено, «ровно два проброса»
+  не тронуты. Каркас, цена решения и что не сделано — `docs/admin-monitoring.md`.
 
 ## 2. Режим работы
 
@@ -594,6 +598,8 @@ node-exporter, blackbox-exporter, prometheus, grafana.
 | 7.5 | Лок весов в RAM (`HALOGEN_WEIGHTS_LOCK`) | открыт с 2026-12-09; признак механизма (`gpu_queues_evicted`) = 0 → не включаем; предпосылки и цена — `docs/admin-weights-lock.md` |
 | 7.6 | Атрибуция клиента на waf: лог Coraza видит адрес самого контейнера, IP клиента потерян до Caddy | **закрыт 2026-12-10**: принято как третье ограничение изоляции (§1.2); IP-фильтрация — роутер и nft хоста, атрибуция — хостовый nft-лог |
 | 7.7 | CRS по телу чата: порог набирают штатные сообщения | **закрыт 2026-12-11**: путь чата в детект без блокировки (`ctl:ruleEngine=DetectionOnly`), свип под `On` подтвердил (чат 401 при правилах в логе, остальное 403); в браузере ещё нет — `docs/admin-waf-preflight.md` п. 8.3 |
+| 7.8 | `mon-collector` — контейнер с исходящим маршрутом внутри `internal`: принять как четвёртое ограничение изоляции или ограничивать nft/роутером | открыт с 2026-12-13, `docs/admin-monitoring.md` п. 2 |
+| 7.9 | Куда слать алерты (Alertmanager в каркасе нет) и кто их читает | открыт с 2026-12-13 |
 
 ## 8. Соглашения
 
@@ -632,10 +638,9 @@ node-exporter, blackbox-exporter, prometheus, grafana.
 - Путь агентов по §1.2 поднят 2026-12-10 (WG + VLAN 20, `LAN_IP=10.80.0.1`,
   чек-лист §B зелёный, Wi-Fi в тот же день выключен). Осталось одно: при открытии
   WAN сменить `PUBLIC_BIND_IP` с туннельного адреса на адрес VLAN 20.
-- Имя в клиентских URL (вопрос 7.4, закрыт 2026-12-10): агенты остаются на
-  `halogen-server.local`, на `halogen.dda2543.ru` не переводим.
-- Стек мониторинга: metrics-waf, node-exporter, blackbox-exporter, prometheus,
-  grafana — возможно, на отдельном хосте; сети проектировать с запасом под него.
+- Стек мониторинга: каркас 2026-12-13 (`docs/admin-monitoring.md`, push на
+  `monitoring.dda.srv`). Не сделано: метрики Caddy, Alertmanager, auth приёмника,
+  пин образов по digest, GPU-метрики.
 - Публичный запуск WebUI требует: DNS-запись ai.dda2543.ru → IP сервера,
   certbot на хосте (через make), затем включение публичного входа. Сюда же —
   сузить `CORS_ALLOW_ORIGIN` с `*` (дефолт образа Open WebUI, предупреждает при

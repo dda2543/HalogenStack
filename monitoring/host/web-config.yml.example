@@ -1,0 +1,23 @@
+# ПРИМЕР, не подключён. Подключение: снять закомментированную строку
+# `--web.config.file=` в compose.monitoring-host.yaml, смонтировать файл и
+# проставить реальные хеши. Порядок и зачем это нужно — docs/admin-monitoring.md §6.
+#
+# Приёмник remote_write по умолчанию принимает ВСЕХ, кто дотянулся до 9090: любой
+# хост VLAN'а может налить в TSDB произвольные серии. Каркас это осознанно
+# оставляет на следующий шаг (bind на MON_BIND_IP + правила роутера — единственная
+# страховка пока), а этот файл — заготовка, чтобы шаг был дешёвым.
+#
+# Хеш ставится bcrypt (cost 10), НЕ md5-формат htpasswd по умолчанию:
+#   htpasswd -nBC 10 halogen | cut -d: -f2
+# Пользователь здесь = MON_PUSH_USER с halogen-хоста, пароль = MON_PUSH_PASS.
+
+basic_auth_users:
+  halogen: "$2y$10$ЗАМЕНИТЬ_НА_СВОЙ_ХЕШ"
+
+# TLS поверх VLAN — по желанию: метрики не секретные (имена томов, версии, имена
+# пиров в лейблах — но не содержимое разговоров), а возни с self-signed цепочкой
+# на внутреннем адресе достаточно. Если делать — сертификат на имя
+# monitoring.dda.srv, и на halogen-хосте в remote_write тогда ca_file.
+# tls_server_config:
+#   cert_file: /etc/prometheus/tls/fullchain.pem
+#   key_file: /etc/prometheus/tls/privkey.pem

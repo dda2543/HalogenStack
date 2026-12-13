@@ -55,6 +55,8 @@
 - **Фаза 1 (MVP):** внутренний контур — halogen, reverse-proxy, auth-provider,
   web-ui, egress-proxy (whitelist пуст). LAN-путь агентов по HTTP.
 - **Фаза 2:** публичный вход — waf-firewall, TLS для `ai.dda2543.ru`.
+- **Фаза 3 (каркас, не проверен):** мониторинг — коллектор на этом хосте,
+  приёмник на `monitoring.dda.srv` (`docs/admin-monitoring.md`).
 
 ## Roadmap (после MVP)
 
@@ -62,8 +64,9 @@
   публичного входа).
 - Self-signed TLS на LAN-пути агентов (сейчас — HTTP).
 - Включение `HALOGEN_API_KEY` на halogen-flash-server после тестирования.
-- Мониторинг: metrics-waf, node-exporter, blackbox-exporter, prometheus,
-  grafana (возможен отдельный хост).
+- Мониторинг: каркас 2026-12-13 (`docs/admin-monitoring.md`) — node-exporter,
+  blackbox-exporter, prometheus, grafana. Не сделано: метрики Caddy, Alertmanager,
+  пин образов по digest.
 
 ## Документация
 

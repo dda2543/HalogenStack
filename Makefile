@@ -420,12 +420,78 @@ cert-renew: ## продлить сертификаты и перезапусти
 	sudo certbot renew
 	-$(PODMAN) restart halogen-waf
 
+# --- Фаза 3: мониторинг ------------------------------------------------------
+# Коллектор живёт на ЭТОМ хосте и поднимается тем же проектом, что и стек
+# (compose.monitoring.yaml объявляет `name: halogen-stack`, как compose.public.yaml).
+# Значит `mon-up` поднимает и фазу 1: podman-compose пересоздаёт только то, у чего
+# изменилась конфигурация. Разбор «почему push, а не pull» и цена решения —
+# docs/admin-monitoring.md.
+MON_COMPOSE      := -f compose.yaml -f compose.monitoring.yaml
+MON_HOST_COMPOSE := -f compose.monitoring-host.yaml
+
+# Пустой MON_PUSH_URL — это Prometheus, который либо не стартует с невнятной
+# ошибкой remote_write, либо молча копит метрики локально. Проверка — по образцу
+# GUARD_LAN_IP: различает «передан пустым из окружения» и «нет в .env».
+GUARD_MON_PUSH = if [ -n "$${MON_PUSH_URL+x}" ]; then test -n "$$MON_PUSH_URL" || { echo "MON_PUSH_URL передан пустым окружением — метрики некуда слать"; exit 1; }; else grep -qE '^[[:space:]]*(export[[:space:]]+)?MON_PUSH_URL[[:space:]]*=[[:space:]]*[^[:space:]]' .env 2>/dev/null || { echo "MON_PUSH_URL не задан ни в окружении, ни в .env — метрики некуда слать"; exit 1; }; fi
+
+# MON_BIND_IP обязателен на monitoring-хосте: без него 9090 (приёмник remote_write)
+# и 3000 (Grafana) опубликовались бы на 0.0.0.0 — тот же класс ошибки, что пустой
+# LAN_IP в compose.yaml (§5 CLAUDE.md).
+GUARD_MON_BIND = if [ -n "$${MON_BIND_IP+x}" ]; then test -n "$$MON_BIND_IP" || { echo "MON_BIND_IP передан пустым окружением — 9090 и 3000 опубликовались бы на 0.0.0.0"; exit 1; }; else grep -qE '^[[:space:]]*(export[[:space:]]+)?MON_BIND_IP[[:space:]]*=[[:space:]]*[^[:space:]]' .env 2>/dev/null || { echo "MON_BIND_IP не задан ни в окружении, ни в .env — 9090 и 3000 опубликовались бы на 0.0.0.0"; exit 1; }; fi
+
+.PHONY: mon-up mon-down mon-ps mon-logs mon-check mon-versions mon-host-up mon-host-down mon-host-ps mon-host-check
+
+mon-up: ## фаза 3: коллектор метрик на этом хосте (node + blackbox + prometheus → monitoring.dda.srv)
+	@$(GUARD_LAN_IP)
+	@$(GUARD_MON_PUSH)
+	$(COMPOSE) $(MON_COMPOSE) up -d
+
+mon-down: ## остановить только коллектор (стек и waf остаются; `down` без имён снял бы весь проект)
+	$(COMPOSE) $(MON_COMPOSE) stop mon-node-exporter mon-blackbox mon-collector
+
+mon-ps: ## состояние контейнеров коллектора
+	$(COMPOSE) $(MON_COMPOSE) ps
+
+mon-logs: ## логи коллектора (follow)
+	$(COMPOSE) $(MON_COMPOSE) logs -f --tail=100
+
+# wget в рецептах — busybox'овский, он есть в образах prom/*; если его когда-нибудь
+# уберут, замена — `podman run --rm --network halogen-stack_monitoring ...`.
+mon-check: ## готов ли коллектор, что видят скрейки и доходит ли remote_write
+	@$(PODMAN) exec halogen-mon-collector wget -qO- http://localhost:9090/-/ready || echo "коллектор не отвечает на /-/ready"
+	@$(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/query?query=up' | head -c 900; echo
+	@$(PODMAN) logs --since 15m halogen-mon-collector 2>&1 | grep -iE 'error|context deadline|remote write' | tail -n 20 || echo "за 15 минут ошибок в логе коллектора нет"
+
+mon-versions: ## какие образы мониторинга реально подтянуты (из этого пинить по digest)
+	@$(PODMAN) images --format 'name={{.Repository}}:{{.Tag}} digest={{.Digest}} id={{.ID}} created={{.Created}}' docker.io/prom/prometheus:latest docker.io/prom/node-exporter:latest docker.io/prom/blackbox-exporter:latest
+
+# Следующие четыре цели выполняются НЕ здесь, а на monitoring.dda.srv (репозиторий
+# клонируется туда, .env там свой). Смонтированные пути относительные — поэтому
+# запускать make из корня репозитория и там.
+mon-host-up: ## [monitoring-хост] приёмник remote_write + Grafana
+	@$(GUARD_MON_BIND)
+	$(COMPOSE) $(MON_HOST_COMPOSE) up -d
+
+mon-host-down: ## [monitoring-хост] снять приёмник и панель
+	$(COMPOSE) $(MON_HOST_COMPOSE) down
+
+mon-host-ps: ## [monitoring-хост] состояние приёмника и панели
+	$(COMPOSE) $(MON_HOST_COMPOSE) ps
+
+# Флаги приёмника читаются из его же API: «флаг не подхватился» выглядит как
+# «коллектор шлёт, а данных нет», и по логам это не отличить.
+mon-host-check: ## [monitoring-хост] готов ли приёмник и включён ли приём remote_write
+	@$(PODMAN) exec mon-prometheus wget -qO- http://localhost:9090/-/ready || echo "приёмник не отвечает на /-/ready"
+	@$(PODMAN) exec mon-prometheus wget -qO- http://localhost:9090/api/v1/status/flags | tr ',' '\n' | grep -iE 'enable-remote-write-receiver|retention\.time' || echo "флаги не читается"
+
 # Список строится из `##`-комментариев у целей, поэтому он не устаревает: цель без
 # комментария сюда не попадёт. Регулярки — без ленивых квантификаторов: на сервере
 # awk это mawk, а не gawk.
 help: ## этот список
 	@echo 'Цели ниже выполняются НА СЕРВЕРЕ-ХОСТЕ (podman + podman-compose), не в песочнице агента.'
 	@echo 'LAN_IP и HALOGEN_CACHE_DIR_HOST берутся из .env; без них up/public-up падают намеренно.'
+	@echo 'mon-*: MON_PUSH_URL обязателен; mon-host-* выполняются на monitoring.dda.srv,'
+	@echo 'там же обязателен MON_BIND_IP (иначе 9090/3000 ушли бы на 0.0.0.0).'
 	@echo 'model-*: ONLY=<файл> — один файл, HASH=1 — считать sha256 у всех, NO_NET=1 — без'
 	@echo 'раздачи, FORCE=1 — перескачать даже совпавший, HASH_MAX_GIB/UPDATE_MAX_GIB — пороги.'
 	@echo

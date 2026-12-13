@@ -1,0 +1,6 @@
+# Каталог для textfile-коллектора node-exporter.
+#
+# Сюда root-крон хоста кладёт wg-metrics.prom (scripts/mon-wg-textfile.sh), а
+# mon-node-exporter читает его как /textfile. Содержимое в git не ездит —
+# метрики хоста не артефакт репозитория; в каталоге остаётся только этот файл,
+# потому что bind-монта несуществующего пути podman завёл бы с правами root.

@@ -1,0 +1,42 @@
+# Конфиг mon-blackbox (compose.monitoring.yaml, halogen-хост).
+# Канон: docs/admin-monitoring.md §4.
+#
+# Модуля для ICMP здесь нет НАМЕРЕННО: он требует CAP_NET_RAW, а контейнер запущен
+# с `cap_drop: [ALL]`. Пробуем TCP/HTTP по адресам, которые и так слушают.
+#
+# Значения адресов тут нет — цели приходят из prometheus.yml (там $LAN_IP),
+# этот файл описывает только КАК пробовать.
+
+modules:
+  # LAN/WG-путь: reverse-proxy на 8731. /healthz с LAN-пути обязан быть 200 —
+  # наружу он закрыт матчером @public_halogen (CLAUDE.md §1.2), поэтому проба
+  # идёт именно по внутреннему адресу, а не по публичному имени.
+  # Host передавать не нужно: при публичном Host прокси отвечает 403 по замыслу.
+  http_2xx_halogen:
+    prober: http
+    timeout: 15s
+    http:
+      preferred_ip_protocol: ip4
+      follow_redirects: false
+      valid_status_codes: []   # пустой список = «любой 2xx» (дефолт пробера)
+
+  # Публичный путь: waf на 443. Имя в SNI и в заголовке Host обязано быть
+  # публичным, иначе Caddy отдаст не тот handle.
+  #
+  # insecure_skip_verify — ВРЕМЕННО и осознанно: до открытия WAN сертификат
+  # self-signed (docs/admin-waf-preflight.md), и проверка обрыва цепи только
+  # маскировала бы настоящий ответ. С боевым сертификатом Let's Encrypt строку
+  # убрать — и тогда же эта проба станет проверкой срока сертификата
+  # (probe_ssl_earliest_cert_expiry, алерт CertExpiringSoon).
+  https_2xx_public:
+    prober: http
+    timeout: 15s
+    http:
+      preferred_ip_protocol: ip4
+      follow_redirects: false
+      # WebUI на `/` отвечает то 200, то редиректом на вход — оба варианта штатные.
+      valid_status_codes: [200, 302, 307]
+      headers:
+        Host: ai.dda2543.ru
+      tls_config:
+        insecure_skip_verify: true

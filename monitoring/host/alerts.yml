@@ -1,0 +1,174 @@
+# Правила алертов. Живут НА ПРИНИМАЮЩЕЙ стороне: алерт оценивается там, где данные
+# хранятся долго, а не на коллекторе с двухсуточной ретенцией.
+#
+# Имена метрик с двоеточием (`halogen:`, `llamacpp:`) — не опечатка и не PromQL-
+# синтаксис записи: так их называет сам движок (таблица метрик —
+# /docs/halogen-flash-server/docs/codex.md, раздел Observability). В PromQL они
+# пишутся как есть.
+#
+# ПЕРВЫМ ДЕЛОМ после подъёма: сверить ЕДИНИЦЫ по живому скрейку (см.
+# docs/admin-monitoring.md §7) — пороги ниже собраны по описанию метрик, а не по
+# замеру. В частности `llamacpp:kv_cache_usage_ratio` описан как доля пула, но
+# документация не говорит, 0…1 это или 0…100.
+#
+# Куда алерты УХОДЯТ — пока никуда: Alertmanager в каркасе сознательно нет
+# (docs/admin-monitoring.md §6). Правила видны в веб-UI Prometheus и в Grafana.
+
+groups:
+  - name: halogen-engine
+    rules:
+      - alert: HalogenScrapeFailing
+        expr: 'up{job="halogen"} == 0'
+        for: 3m
+        labels: {severity: critical}
+        annotations:
+          summary: "halogen /metrics не отвечает"
+          description: "Коллектор не может скрейкать движок. Контейнер в restart, порт 8731 внутри сети не слушается, или движок ещё прогревается после подъёма пина."
+
+      - alert: HalogenEngineDown
+        expr: 'halogen:engine_up == 0'
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "движок halogen не жив по его собственному пробору"
+          description: "front end отвечает, а движок — нет: это тот случай, когда /healthz ещё 200, а запросы уже не обслуживаются."
+
+      - alert: HalogenQueueWaitLong
+        expr: 'halogen:queue_wait_longest_seconds > 60'
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "запрос ждёт свободного слота дольше минуты"
+          description: "Слотов 4 (HALOGEN_KV_SLOTS); очередь растёт либо от длинных ответов, либо от того, что слоты держат длинные разговоры."
+
+      - alert: HalogenQueueGaveUp
+        expr: 'increase(halogen:queue_gave_up_total[15m]) > 0'
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "кто-то отвалился из очереди"
+          description: "Клиент ушёл или прошёл HALOGEN_QUEUE_TIMEOUT. Само по себе не авария, но в связке с растущим ожиданием — признак переполненного пула."
+
+  # Группа прямо про открытые вопросы 7.2 (давить ли KV-пул) и 7.5 (лок весов):
+  # раньше оба решались по строкам лога постфактум, теперь по числам.
+  - name: kv-pool-and-cache
+    rules:
+      - alert: KVPoolWaitingForRoom
+        expr: 'halogen:kv_pool_waiting_for_room > 0'
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "запросы ждут места в KV-пуле"
+          description: "Точный признак, которого не хватало для 7.2: `was shortened` в логе — следствие, а это — причина. Прежде чем поднимать HALOGEN_KV_POOL_POSITIONS, посмотреть динамику за неделю."
+
+      - alert: KVPoolNearFull
+        expr: 'llamacpp:kv_cache_usage_ratio > 0.95'
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "KV-пул заполнен больше чем на 95%"
+          description: "Сам по себе полный пул — не беда (вытеснение штатно), беда когда он полный И есть ожидающие. См. KVPoolWaitingForRoom."
+
+      - alert: PromptCacheEvictions
+        expr: 'increase(halogen:cache_evicted_total[30m]) > 10'
+        for: 0m
+        labels: {severity: info}
+        annotations:
+          summary: "prompt-кэш активно вытесняет записи"
+          description: "За 30 минут вытеснено больше 10 записей. При дисковом слое это в первую очередь cap в 36 записей на слот, а не нехватка RAM."
+
+      - alert: GpuQueuesEvicted
+        expr: 'increase(halogen:gpu_queues_evicted_seconds_total[1h]) > 1'
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "драйвер держал GPU-очереди выгруженными"
+          description: "Признак того, что ядро перемещает память, которую видит GPU (compaction/reclaim). Это тот самый сигнал, по которому решается 7.5 (HALOGEN_WEIGHTS_LOCK); до мониторинга он был доступен только из per-request строк лога."
+
+  - name: prompt-cache-disk
+    rules:
+      # Единственное надёжное доказательство, что диск принят движком: без него
+      # кэш молча остаётся в RAM (ФС без direct I/O отвергается) — CLAUDE.md §5.
+      - alert: CacheDiskTierOff
+        expr: 'halogen:cache_disk_enabled == 0'
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "дисковый слой prompt-кэша НЕ активен"
+          description: "Движок не принял /cache. Проверить: диск примонтирован, каталог принадлежит halogen, ФС поддерживает direct I/O. Симптом коварен — сервер работает, просто каждый холодный ход идёт с диска n-gram."
+
+      - alert: CacheDiskNearBudget
+        expr: 'halogen:cache_disk_bytes > 0.95 * halogen:cache_disk_budget_bytes'
+        for: 30m
+        labels: {severity: info}
+        annotations:
+          summary: "дисковый кэш у порога своего лимита"
+          description: "LRU на пороге: старые разговоры начинают возвращаться холодным prefill. 638.47 GiB из 640 было зафиксировано 2026-12-02 — это штатно, но должно быть видно."
+
+      - alert: CacheStatsStale
+        expr: 'halogen:cache_stats_age_seconds > 300'
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "числа кэша устарели"
+          description: "Движок не обновлял отчёт о кэше 5 минут — либо он в длинном prefill, либо движок завис, и метрики кэша больше не отражают реальность."
+
+  - name: host
+    rules:
+      - alert: HostMemLow
+        expr: 'node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10'
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "у хоста меньше 10% доступной памяти"
+          description: "halogen ставит себе oom_score_adj 500 и уходит первым, но соседям (WebUI, БД) остаётся swap. Запас под рост KV-пула считается от MemAvailable."
+
+      - alert: CacheDiskSpaceLow
+        expr: 'node_filesystem_avail_bytes{mountpoint="/srv/halogen-cache"} / node_filesystem_size_bytes{mountpoint="/srv/halogen-cache"} < 0.10'
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "на диске prompt-кэша меньше 10% места"
+          description: "Бюджет HALOGEN_CACHE_DISK_GIB=640 при ~868 GiB ёмкости: если кончилось место ДО бюджета, LRU не спасёт — кэш начнёт терять записи раньше срока."
+
+      - alert: RootDiskSpaceLow
+        expr: 'node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.15'
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "на корневом разделе меньше 15% места"
+          description: "Порог выбран так, чтобы НЕ гореть при текущих ~80% занятого (хвост по хосту). Смысл — поймать сценарий 2026-10-28, когда кэш съел / за 14 минут."
+
+      - alert: WgPeersStale
+        expr: 'halogen_wg_peers_stale > 0'
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "есть WG-пир без свежего хендшейка"
+          description: "Путь агента мёртв: пир спит, ключ удалён из wg0, или роутер перестал пропускать UDP 51820. Источник — textfile-коллектор node-exporter (scripts/mon-wg-textfile.sh)."
+
+  - name: probes-and-shipping
+    rules:
+      - alert: ProbeFailed
+        expr: 'probe_success == 0'
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "проба {{ $labels.instance }} не проходит"
+          description: "Для 8731 — мёртв LAN/WG-вход LLM, для 443 — мёртв публичный путь WebUI. Отличить «контейнер лежит» от «Caddy отвечает 403 по замыслу» помогает код в probe_status_code."
+
+      - alert: CertExpiringSoon
+        expr: 'probe_ssl_earliest_cert_expiry - time() < 7 * 86400'
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "сертификат на публичном пути истекает меньше чем через неделю"
+          description: "Сейчас там self-signed предполёта (живёт до 17.12.2026) — алерт должен загореться сразу после подъёма, и это правильно. Боевой порядок: make cert-renew."
+
+      - alert: RemoteWriteBacklog
+        expr: 'prometheus_remote_storage_samples_pending > 10000'
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "коллектор не успевает отправить метрики"
+          description: "monitoring.dda.srv недоступен или принимает медленно. Ретенция коллектора — 2 суток: дольше метрики начнут теряться."

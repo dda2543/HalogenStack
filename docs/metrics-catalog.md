@@ -209,7 +209,7 @@ VM на `monitoring.dda.srv` **одна на два стенда**: в той ж
 
 | Метрика | Тип | Единицы | Что читать | Запрос | Правило |
 |---|---|---|---|---|---|
-| `halogen_wg_peers_stale` | gauge | пиров | пир без свежего хендшейка (порог `STALE_AFTER=180` с) — путь агентов мёртв | `halogen_wg_peers_stale > 0` | `WgPeersStale` |
+| `halogen_wg_peers_stale` | gauge | пиров | пир без свежего хендшейка (порог `STALE_AFTER=180` с); алерта по ней **нет** по решению человека 2026-12-13: спящий ноутбук — норма, а «спят все» — тоже | `halogen_wg_peers_stale` | — |
 | `halogen_wg_peers_total` | gauge | пиров | пиров на интерфейсе (постановка t04 это имя не называла) | `halogen_wg_peers_total` | — |
 | `halogen_wg_oldest_handshake_seconds` | gauge | unixtime | самый старый хендшейк; 0 = пир ни разу не здоровался | `halogen_wg_oldest_handshake_seconds` | — |
 

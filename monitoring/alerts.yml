@@ -158,13 +158,13 @@ groups:
           summary: "на корневом разделе меньше 15% места"
           description: "Порог выбран так, чтобы НЕ гореть при текущих ~80% занятого (хвост по хосту). Смысл — поймать сценарий 2026-10-28, когда кэш съел / за 14 минут."
 
-      - alert: WgPeersStale
-        expr: 'halogen_wg_peers_stale > 0'
-        for: 10m
-        labels: {severity: warning}
-        annotations:
-          summary: "есть WG-пир без свежего хендшейка"
-          description: "Путь агента мёртв: пир спит, ключ удалён из wg0, или роутер перестал пропускать UDP 51820. Источник — textfile-коллектор node-exporter (scripts/mon-wg-textfile.sh)."
+      # Правило по WG-устареванию здесь ОСОЗНАННО не поставлено (решение человека
+      # 2026-12-13). Первый живой замер: `halogen_wg_peers_stale = 1` из двух
+      # пиров — то есть правило `stale > 0` горело бы всегда, когда любой из
+      # ноутбуков выключен, а «спят оба» — тоже норма (ночь, все закрыли
+      # крышки). Метрики остаются: `halogen_wg_peers_total`,
+      # `halogen_wg_peers_stale`, `halogen_wg_oldest_handshake_seconds` —
+      # «кто сейчас на связи» читается с панели, алерта из них не делается.
 
   - name: probes-and-shipping
     rules:
@@ -206,6 +206,12 @@ groups:
           summary: "контейнер стека {{ $labels.name }} не running"
           description: "Источник — textfile-коллектор node-exporter (scripts/mon-containers-textfile.sh), `podman ps` от halogen. Для halogen-mon-* можно смягчить фильтром {name!~\"halogen-mon-.*\"}."
 
+      # Замер 2026-12-13 (первый живой): `mem_info_vram_total` на Strix Halo =
+      # 1 GiB — это carve-out, а не то, что берёт движок (свои 40.1 GiB он берёт
+      # из GTT/общей памяти, и этот счётчик их не видит; занято было 0,16 GiB при
+      # `gpu_busy_percent = 78`). Правило оставлено по решению человека, но
+      # реальное давление памяти на этой машине читают по `HostMemLow` и
+      # `halogen:kv_pool_*`, а не отсюда.
       - alert: GpuVramNearFull
         expr: 'halogen_gpu_vram_used_bytes / (halogen_gpu_vram_total_bytes > 0) > 0.95'
         for: 15m

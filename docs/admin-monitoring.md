@@ -94,6 +94,8 @@ Pi, а `Internal` запрещает контейнерам лишь исход�
 | `monitoring/prometheus.yml.in` | halogen-хост | шаблон: цели скрейка + `remote_write`; плейсхолдеры `$LAN_IP`/`$MON_PUSH_URL` подставляет `make mon-render` (prometheus их сам не раскрывает), в git рендер не ездит |
 | `monitoring/blackbox.yml` | halogen-хост | модули проб: LAN-путь 8731 и публичный 443 |
 | `scripts/mon-wg-textfile.sh` | halogen-хост, **root-крон** | WG-хендшейки в textfile-каталог node-exporter |
+| `scripts/mon-gpu-textfile.sh`, `scripts/mon-containers-textfile.sh` | halogen-хост, крон от `halogen` | загрузка GPU и VRAM из sysfs amdgpu; «стек жив» по 9 контейнерам |
+| `scripts/mon-sensors-textfile.sh` | halogen-хост, **root-крон** | температуры hwmon (CPU `k10temp`, GPU `amdgpu`, контроллер `nvme`) и SMART NVMe через smartctl — тем же textfile-путём, флаги node-exporter не трогая (решение человека 2026-12-13) |
 | `monitoring/alerts.yml` | не смонтирован | правила; канон порогов, движок их не читает (п. 9) |
 
 Цели `make`: `mon-up`, `mon-down`, `mon-ps`, `mon-logs`, `mon-check`,

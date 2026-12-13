@@ -513,6 +513,24 @@ mon-logs: ## логи коллектора (follow)
 # уберут, замена — `podman run --rm --network halogen-stack_monitoring ...`.
 mon-check: ## готов ли коллектор, что видят скрейки и доходит ли remote_write
 	@$(PODMAN) exec halogen-mon-collector wget -qO- http://localhost:9090/-/ready || echo "коллектор не отвечает на /-/ready"
+	# Сколько коллектор жив. Без этой строки «проверка через секунды после `up`»
+	# неотличима от «метрики не едут»: instant-запрос `up` отдаёт последнюю точку в
+	# 5-минутном lookback, а свежая цель ещё не скрейпнута. Ловушка подтверждена
+	# дважды 2026-12-13: на старом томе lookback показывал мёртвые серии прошлого
+	# процесса (инстанс — нераскрытый плейсхолдер, `up = 1` при `probe_success = 0`),
+	# на чистом томе молчало blackbox-public, которого ещё не случилось. `systime()`
+	# не используем: на хосте mawk, а он её не знает, время приходит от `date`.
+	@v=$$($(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/query?query=sum(process_start_time_seconds)' | $(MON_VALUE) | head -1); \
+	if [ -z "$$v" ]; then echo "аптайм не прочитать — коллектор не отвечает на запрос"; else \
+	  up=$$(awk -v n="$$(date +%s)" -v s="$$v" 'BEGIN { printf "%d", n - s }'); \
+	  printf 'коллектор жив: %s с\n' "$$up"; \
+	  if [ "$$up" -lt 60 ]; then echo "рано: меньше минуты — lookback может показывать серии прошлого процесса, а не все скрейки успели; probe_* и очереди не верить"; fi; \
+	fi
+	# Что процесс реально читает как конфиг, а не что лежит на диске: mount указывает
+	# на конкретный файл, и «я отрендерил» — не то же самое, что «я это загружаю».
+	# Рядом цели: они отвечают на «а адрес подставился?» без чтения TSDB.
+	@$(PODMAN) exec halogen-mon-collector wget -qO- http://localhost:9090/api/v1/status/config | grep -o 'url: [^\\]*' || echo "remote_write.url из эффективного конфига не прочитать"
+	@printf 'цели (что видит процесс):\n'; $(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/targets' | grep -o '"instance":"[^"]*"' | sed 's/^"instance":"//; s/"$$//' | sort -u
 	@printf 'up:\n'; $(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/query?query=up' | $(MON_PRETTY)
 	# up у blackbox-джобов означает «blackbox ответил», а НЕ «проба успешна»:
 	# провалившаяся проба — это HTTP 200 с probe_success=0. Без этой строки
@@ -528,7 +546,11 @@ mon-check: ## готов ли коллектор, что видят скрейк
 	  v=$$($(PODMAN) exec halogen-mon-collector wget -qO- "http://localhost:9090/api/v1/query?query=sum($$q)" | $(MON_VALUE) | head -1); \
 	  printf '%s = %s\n' "$$q" "$${v:-нет серии}"; \
 	done
-	@$(PODMAN) logs --since 15m halogen-mon-collector 2>&1 | grep -iE 'error|context deadline|remote write' | tail -n 20 || echo "за 15 минут ошибок в логе коллектора нет"
+	# «ошибок нет» проверяем сами, а не кодом возврата: у пайплайна его задаёт
+	# последний командный сегмент, `tail` всегда возвращает 0, и прежний `|| echo`
+	# не печатался никогда (замер 2026-12-13 — при пустом логе цель молчала).
+	@log=$$($(PODMAN) logs --since 15m halogen-mon-collector 2>&1 | grep -iE 'error|context deadline|remote write' | tail -n 20 || true); \
+	if [ -n "$$log" ]; then printf '%s\n' "$$log"; else echo "за 15 минут ошибок в логе коллектора нет"; fi
 
 # `podman images` принимает ровно ОДИН фильтр имени (проверено на сервере
 # 2026-12-13: три имени → «accepts at most 1 arg(s), received 3», exit 125),
@@ -556,8 +578,10 @@ mon-receiver-check: ## жив ли приёмник (VictoriaMetrics) и вид�
 	# Главный признак, что remote_write действительно едет: наши серии по
 	# external_labels.cluster. Пусто = приёмник жив, а метрик от нас нет. Запрос
 	# без фильтра возвращает чужие серии стенда и создаёт видимость успеха —
-	# первый прогон 2026-12-13 показал ровно это. Кавычки percent-encoded:
-	# вложенность кавычек внутри sh -c в рецепте не читается.
+	# первый прогон 2026-12-13 показал ровно это. Пусто сразу после подъёма — ещё не
+	# приговор: первая отправка идёт не раньше первого скрейка, аптайм смотри рядом в
+	# `mon-check`. Кавычки percent-encoded: вложенность кавычек внутри sh -c в
+	# рецепте не читается.
 	@printf 'наши up в приёмнике:\n'
 	@$(PODMAN) exec halogen-mon-collector sh -c 'wget -qO- "$${MON_PUSH_URL%%/api/v1/write}/api/v1/query?query=up%7Bcluster%3D%22halogen%22%7D"' | $(MON_PRETTY)
 	@printf 'свои серии приёмника (что запрос вообще прошёл): '; $(PODMAN) exec halogen-mon-collector sh -c 'wget -qO- "$${MON_PUSH_URL%%/api/v1/write}/api/v1/query?query=count%20by%20(job)%20(up)"' | head -c 300; echo

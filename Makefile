@@ -552,7 +552,15 @@ mon-check: ## готов ли коллектор, что видят скрейк
 	# pending и WARN «Failed to send batch, retrying» в логе (последняя строка).
 	# sum(...) — чтобы серия пришла без лейблов: url=... длиннее любого разумного
 	# лимита вывода, и значение в сыром JSON до него не доезжает.
-	@for q in prometheus_remote_storage_samples_pending prometheus_remote_storage_samples_failed_total; do \
+	# Пять имён — не догадка, перечисление живого 3.17.0 (запрос
+	# `{__name__=~"prometheus_remote_storage_samples_.+"}`, 2026-12-13), и `…_sent_total`
+	# в нём НЕТ: отправленное считается в `samples_total`. Отсюда тождество замера —
+	# `in_total − samples_total = pending` ровно (192530 − 190971 = 1559 при
+	# `retried_total = failed_total = 0`, и `pending` не изменился за 37 минут между
+	# прогонами). То есть одинокий `pending` про беду не говорит: это неотправленный
+	# остаток, и расти он начинает, когда приёмник лежит (тогда вверх пойдут и
+	# `retried_total`, и WARN в логе).
+	@for q in prometheus_remote_storage_samples_in_total prometheus_remote_storage_samples_total prometheus_remote_storage_samples_pending prometheus_remote_storage_samples_retried_total prometheus_remote_storage_samples_failed_total; do \
 	  v=$$($(PODMAN) exec halogen-mon-collector wget -qO- "http://localhost:9090/api/v1/query?query=sum($$q)" | $(MON_VALUE) | head -1); \
 	  printf '%s = %s\n' "$$q" "$${v:-нет серии}"; \
 	done

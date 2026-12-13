@@ -107,7 +107,7 @@ monitoring-хоста нет с 2026-12-13: приёмник там чужой �
 | node-exporter (textfile) | `halogen_wg_peers_stale` | путь агентов мёртв раньше, чем это заметят пользователи |
 | blackbox | `probe_success`, `probe_status_code` | 8731 с LAN/WG-пути (`/healthz` = 200) и 443 публичным `Host` |
 | blackbox | `probe_ssl_earliest_cert_expiry` | срок сертификата (сейчас там self-signed предполёта — алерт загорится сразу) |
-| сам коллектор | `prometheus_remote_storage_samples_pending` | monitoring.dda.srv лёг, и метрики начинают теряться |
+| сам коллектор | `prometheus_remote_storage_samples_{in_total,total,pending,retried_total,failed_total}` | monitoring.dda.srv лёг, и метрики начинают теряться. Отправленное — в `samples_total`: метрики `…_sent_total` в 3.17.0 нет (перечисление живого коллектора, 2026-12-13) |
 
 Единицы `llamacpp:kv_cache_usage_ratio` (0…1 или 0…100) справочник не говорит —
 проверить первым прогоном, п. 7.5 ниже, иначе порог алерта бессмысленный.
@@ -249,16 +249,17 @@ skopeo inspect --raw docker://docker.io/prom/prometheus:latest | sha256sum
    (он сам и проверяет, что в конфиге не осталось нераскрытых плейсхолдеров);
 1. `make mon-receiver-check` — то же, но из контейнера коллектора, то есть по
    маршруту метрик: `/-/healthy` и `api/v1/query?query=up`, где среди серий
-   есть наши (`cluster="halogen"`);
+   есть наши (`cluster="halogen"`). **Пройдено 2026-12-13**: `VictoriaMetrics is
+   Healthy`, в `up{cluster="halogen"}` все пять наших целей равны `1` — это и
+   есть доказательство доставки, `pending` рядом с ним ничего не решает;
 2. Grafana Pi (`http://<MON_IP>:3000`) — источник данных `victoriametrics`
    проверен, `Explore` отдаёт `up` с нашими лейблами;
 3. `make mon-check` на halogen-хосте — в ответе `query?query=up` все четыре
-   цели равны `1` (`halogen`, `node`, `blackbox-*`, `collector`), и `pending`
-   с `failed_total` очереди remote_write не растут. Про доставку одним снимком
-   решения нет: `pending` различается только в динамике (второй прогон — меньше
-   или больше), а `failed_total = 0` ничего не доказывает (ретраи его не двигают).
-   Точку «доехало» ставит `make mon-receiver-check` — серии `up{cluster="halogen"}`
-   на самой VictoriaMetrics;
+   цели равны `1` (`halogen`, `node`, `blackbox-*`, `collector`). Пройдено
+   2026-12-13. Очередь remote_write: одинокий `pending` не читается — его
+   разбирает тождество `in_total − samples_total = pending` (числа и разбор —
+   комментарий к цели `mon-check`). Авария выглядит как растущий `pending` ПЛЮС
+   ненулевой `retried_total` и WARN в логе, а не одним числом;
 4.1. `podman logs halogen-mon-node | grep -i error` — часть коллекторов в
    rootless-контейнере отваливается по правам (температуры, SMART мы отключили
    заранее, остальное видно здесь). Это не авария, но список нужно увидеть один

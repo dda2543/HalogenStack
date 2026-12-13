@@ -152,12 +152,36 @@ WireGuard-адрес сервера.
     dst-address-list=srv-halogen dst-port=51820 comment="агенты → WireGuard"
 /ip firewall filter add chain=forward action=accept protocol=tcp src-address=192.168.1.10 \
     dst-address-list=srv-halogen dst-port=22 comment="admin ssh"
+# единственное исключение из следующего дропа: push метрик на monitoring.dda.srv
+/ip firewall filter add chain=forward action=accept protocol=tcp \
+    src-address-list=srv-halogen dst-address=<MON_IP> dst-port=8428 \
+    comment="halogen: metrics -> VM 8428"
 /ip firewall filter add chain=forward action=drop src-address-list=srv-halogen \
     dst-address=192.168.1.0/24 comment="сервер не ходит в LAN"
 ```
 
 Обратный трафик (ответы сервера агентам) проходит правилом
 `established,related`, который в дефолтном конфиге стоит раньше.
+
+**Дроп в бою шире листинга — и это уже ловило нас.** На роутере стоит
+`dst-address=192.168.0.0/16`, а не `192.168.1.0/24`: под него попадают все сегменты
+LAN, в том числе тот, где живёт `monitoring.dda.srv`. Из-за этого
+`curl -m 5 http://<MON_IP>:8428/-/healthy` с halogen-хоста давал таймаут при
+полностью исправном приёмнике (замер 2026-12-13): `/tool fetch` того же URL **с
+самого роутера** отвечал `200`, потому что трафик роутера идёт через цепочку
+`output`, а не `forward`. Маршрутизация между `vlan20-srv` и сетью Pi есть по
+построению — обе сети на роутере прямые.
+
+Отсюда два правила на такие исключения. **Точечность:** один адрес и один порт;
+«разрешить VLAN 20 → LAN» отменило бы containment «сервер не ходит в LAN», а он в
+числе доказанных ограничений (`CLAUDE.md` §1.2). **Проверка узости после вставки:**
+`curl -m 5 http://<MON_IP>:8428/-/healthy` → `VictoriaMetrics is Healthy.`, а
+`nc -vz -w3 <MON_IP> 3000` с хоста — по-прежнему таймаут (Grafana осталась закрытой,
+значит дроп продолжает работать по остальным портам).
+
+Комментарии правил, которые потом читают через консоль роутера, лучше писать
+латиницей: в выводе `print` кириллица теряется на кодировке терминала — наши
+`;;; halogen: … LAN` в логах и скриншотах читаются как пробелы.
 
 ## 6. Проверка
 

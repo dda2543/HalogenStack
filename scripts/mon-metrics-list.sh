@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# mon-metrics-list.sh — снимок «что видит коллектор» для инвентаря t01.
+#
+# Пара к агентскому /notes/tools/mon-vm-inventory.mjs: тот снимает приёмник
+# (что доехало до VM), этот — коллектор (что было проскрейплено). Diff двух
+# снимков показывает серии, потерянные remote_write. Разбор — docs/admin-monitoring.md.
+#
+# Выполняется НА СЕРВЕРЕ пользователем halogen (podman у агента нет, CLAUDE.md §3):
+#   bash scripts/mon-metrics-list.sh [выходной-каталог]
+# Выход: names-<job>.txt по каждой цели + сводка в stdout.
+#
+# ВНИМАНИЕ: instant-запросы к ещё не скрейпнувшимся целям дают пустоту
+# (lookback 5 минут, урок смены 34) — снимать не раньше минуты после mon-up.
+set -u
+
+JOBS="halogen node blackbox-lan blackbox-public collector"
+OUT="${1:-.}"
+mkdir -p "$OUT"
+
+for job in $JOBS; do
+  # match[] и кавычки — percent-encoded: вложенность кавычек внутри podman exec
+  # не читаема (тот же приём, что в mon-check).
+  q="match%5B%5D=%7Bjob%3D%22${job}%22%7D"
+  body=$(podman exec halogen-mon-collector wget -qO- \
+    "http://localhost:9090/api/v1/label/__name__/values?${q}" 2>/dev/null) || body=""
+  if [ -z "$body" ]; then
+    echo "$job: ПУСТО — коллектор не отвечает или цель ещё не скрейпнулась"
+    continue
+  fi
+  # JSON-массив разбиваем по запятой; jq в образе нет и не предвидится.
+  printf '%s\n' "$body" | tr ',' '\n' \
+    | sed -e 's/{"data"://' -e 's/"//g' -e 's/[][{}]//g' \
+    | grep -v '^$' | sort > "$OUT/names-$job.txt"
+  echo "$job: $(wc -l < "$OUT/names-$job.txt") имён -> $OUT/names-$job.txt"
+done

@@ -225,8 +225,11 @@ blackbox-exporter, коллектор; приёмник, Grafana и прощик
   (7.10). Каркас поднят 2026-12-13, доставка подтверждена напрямую: в
   `up{cluster="halogen"}` на VM все шесть целей (шестая — `auth`,
   `halogen_authz_*`, образ пересобран и проверен 2026-12-13: `keys_active 4`,
-  graceful SIGTERM 0.17 с); рядом textfile GPU/контейнеров (`halogen_gpu_*`,
-  `halogen_container_up`) — кроны t03 ещё не подняты.
+  graceful SIGTERM 0.17 с). Textfile-кроны подняты 2026-12-13: GPU/контейнеры
+  (`halogen_gpu_*`, `halogen_container_up`, от `halogen`) и датчики
+  (`halogen_hwmon_temp_celsius`, `halogen_nvme_smart_*`) — последние решено
+  снимать root-кроном, а не флагами node-exporter (решение человека). Каталог
+  метрик — `docs/metrics-catalog.md` (база — снимок VM 2026-12-13c).
   Цена решения и разбор — `docs/admin-monitoring.md`.
 
 ## 2. Режим работы

@@ -105,15 +105,20 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     volumes:
-      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z
+      # Смонтирован РЕНДЕР, а не шаблон prometheus.yml.in: prometheus не раскрывает
+      # `$VAR` в своём конфиге (замер 2026-12-13), значения подставляет
+      # `make mon-render` — он является предком `make mon-up`. Рендер вне git.
+      # Ловушка: если файла нет (удалили вручную), podman создаёт на этом пути
+      # каталог, и prometheus падает с «config file is a directory» — лечится
+      # повторным `make mon-render`.
+      - ./monitoring/prometheus.rendered.yml:/etc/prometheus/prometheus.yml:ro,z
       - mon_tsdb:/prometheus
     environment:
-      # Переменные в окружении контейнера ЕСТЬ (проверено: `podman exec
-      # halogen-mon-collector sh -c 'echo $MON_PUSH_URL'` даёт адрес), но сам
-      # Prometheus 3.17.0 их в своём конфиге не раскрывает — см. шапку
-      # monitoring/prometheus.yml. Способ подстановки не выбран, поэтому эти
-      # строки пока только кормят `make mon-receiver-check` (он читает их
-      # оболочкой) и не делают метрики рабочими.
+      # Prometheus 3.17.0 эти переменные в конфиге НЕ раскрывает (замер
+      # 2026-12-13) — значения для конфига подставляет `make mon-render`. Здесь
+      # они нужны для другого: `make mon-receiver-check` читает MON_PUSH_URL
+      # оболочкой внутри контейнера и проверяет приёмник по тому же адресу,
+      # который попал в рендер.
       LAN_IP: ${LAN_IP:?LAN_IP не задан — blackbox не знает, что пробовать}
       MON_PUSH_URL: ${MON_PUSH_URL:?MON_PUSH_URL не задан — remote_write некуда слать}
       MON_PUSH_USER: ${MON_PUSH_USER:-}

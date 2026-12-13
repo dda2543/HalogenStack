@@ -7,18 +7,19 @@
 # существующая VictoriaMetrics на monitoring.dda.srv, `POST /api/v1/write` на порту
 # 8428. Протокол remote_write тот же, путей и флагов на той стороне мы не трогаем.
 #
-# Про `$VAR` — ВНИМАНИЕ, проверено измерением 2026-12-13: Prometheus 3.17.0 НЕ
-# раскрывает переменные окружения в своём конфиге. Файл монтируется как есть
-# (compose его тоже не интерполирует), и `$MON_PUSH_URL` доезжает до remote_write
-# текстом: в логе коллектора `Post "$MON_PUSH_URL": unsupported protocol scheme ""`,
+# ЭТО ШАБЛОН. В контейнер монтируется не он, а `monitoring/prometheus.rendered.yml`,
+# который собирает `make mon-render` (он же является предком `make mon-up`), и
+# рендер вне git. Причина: проверено измерением 2026-12-13 — Prometheus 3.17.0 НЕ
+# раскрывает `$VAR` в своём конфиге, и `$MON_PUSH_URL` доезжал до remote_write
+# текстом: в логе `Post "$MON_PUSH_URL": unsupported protocol scheme ""`, а
 # `up{cluster="halogen"}` в приёмнике пуст. Прежняя формулировка «Prometheus
-# раскрывает `$VAR` сам» была неверна и снята.
+# раскрывает `$VAR` сам, адрес приходит окружением контейнера» была неверна и снята.
 #
-# Значения для подстановки живут в .env (LAN_IP, MON_PUSH_URL), способ подстановки
-# — НЕ ВЫБРАН (рендер на make / entrypoint / литералы): см. /notes/entrypoint.md.
-# До выбора этот файл нерабочий: blackbox пробует хост с именем `$LAN_IP`, а
-# remote_write не имеет схемы. Пустой MON_PUSH_URL и раньше ловился — `make mon-up`
-# падает на GUARD_MON_PUSH до подъёма.
+# Что подставляет рендер: `$LAN_IP`, `$MON_PUSH_URL`, `$MON_PUSH_USER`,
+# `$MON_PUSH_PASS` — все из `.env` (или из окружения, порядок тот же, что в
+# GUARD_*). Если в шаблоне появится новый `$VAR`, а подстановки для него не будет,
+# `mon-render` упадёт, а не отдаст битый конфиг. Разбор — docs/admin-monitoring.md
+# п. 6.
 
 global:
   scrape_interval: 30s

@@ -446,7 +446,38 @@ MON_VALUE  = sed -n 's/.*"value":\[[^,]*,"\([0-9.e+]*\)".*/\1/p'
 # GUARD_LAN_IP: различает «передан пустым из окружения» и «нет в .env».
 GUARD_MON_PUSH = if [ -n "$${MON_PUSH_URL+x}" ]; then test -n "$$MON_PUSH_URL" || { echo "MON_PUSH_URL передан пустым окружением — метрики некуда слать"; exit 1; }; else grep -qE '^[[:space:]]*(export[[:space:]]+)?MON_PUSH_URL[[:space:]]*=[[:space:]]*[^[:space:]]' .env 2>/dev/null || { echo "MON_PUSH_URL не задан ни в окружении, ни в .env — метрики некуда слать"; exit 1; }; fi
 
-.PHONY: mon-up mon-down mon-ps mon-logs mon-check mon-versions mon-receiver-check
+# Значение переменной из .env — та же терпимость к записи (`export VAR=`, пробелы
+# вокруг `=`), что в GUARD_*. Приоритет окружения решает рецепт, а не эта функция.
+envval = $(shell grep -E '^[[:space:]]*(export[[:space:]]+)?$(1)[[:space:]]*=' .env 2>/dev/null | tail -n 1 | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$$//; s/^"(.*)"$$/\1/')
+
+MON_TEMPLATE := monitoring/prometheus.yml.in
+MON_RENDERED := monitoring/prometheus.rendered.yml
+
+.PHONY: mon-up mon-down mon-ps mon-logs mon-check mon-versions mon-receiver-check mon-render
+
+# Рендер конфига обязателен: prom/* НЕ раскрывает `$VAR` в своём конфиге (замер
+# 2026-12-13 — remote_write уходил строкой `$MON_PUSH_URL`), а podman на
+# несуществующем источнике bind-монтирования создаёт каталог, и prometheus падал
+# бы с «config file is a directory». Поэтому mon-up зависит от mon-render, а не
+# надеется на порядок действий человека.
+mon-render: ## собрать monitoring/prometheus.rendered.yml из шаблона и .env
+	@$(GUARD_LAN_IP)
+	@$(GUARD_MON_PUSH)
+	@esc() { printf '%s' "$$1" | sed -e 's/[\\&|]/\\&/g'; }; \
+	lan=$${LAN_IP:-$(call envval,LAN_IP)}; \
+	push=$${MON_PUSH_URL:-$(call envval,MON_PUSH_URL)}; \
+	user=$${MON_PUSH_USER:-$(call envval,MON_PUSH_USER)}; \
+	pass=$${MON_PUSH_PASS:-$(call envval,MON_PUSH_PASS)}; \
+	tmp=$(MON_RENDERED).tmp; \
+	sed -e "s|[$]LAN_IP|$$(esc "$$lan")|g" \
+	    -e "s|[$]MON_PUSH_URL|$$(esc "$$push")|g" \
+	    -e "s|[$]MON_PUSH_USER|$$(esc "$$user")|g" \
+	    -e "s|[$]MON_PUSH_PASS|$$(esc "$$pass")|g" \
+	    $(MON_TEMPLATE) > $$tmp || { rm -f $$tmp; exit 1; }; \
+	left=$$(grep -v '^[[:space:]]*#' $$tmp | grep -c '[$][A-Z_]' || true); \
+	if [ "$$left" != 0 ]; then echo "в шаблоне остались нераскрытые плейсхолдеры ($$left строк) — mon-render их не знает, конфиг был бы битым"; rm -f $$tmp; exit 1; fi; \
+	mv $$tmp $(MON_RENDERED); \
+	echo "готово: $(MON_RENDERED) — значения из .env, в git не ездит"
 
 # Имена сервисов в `up` обязательны. Без них podman-compose прогоняет up по всему
 # проекту (у MON_COMPOSE два файла, то есть вся фаза 1): проверено 2026-12-13 на
@@ -454,7 +485,7 @@ GUARD_MON_PUSH = if [ -n "$${MON_PUSH_URL+x}" ]; then test -n "$$MON_PUSH_URL" |
 # squid были остановлены и подняты заново, причём остановка squid и
 # auth-provider дошла до SIGKILL по таймауту stop_signal. `halogen-waf` не тронут
 # только потому, что его в этих двух файлах нет. mon-down уже работает по именам.
-mon-up: ## фаза 3: коллектор метрик на этом хосте (node + blackbox + prometheus → monitoring.dda.srv)
+mon-up: mon-render ## фаза 3: коллектор метрик на этом хосте (node + blackbox + prometheus → monitoring.dda.srv)
 	@$(GUARD_LAN_IP)
 	@$(GUARD_MON_PUSH)
 	$(COMPOSE) $(MON_COMPOSE) up -d mon-node-exporter mon-blackbox mon-collector

@@ -83,7 +83,7 @@ Pi, а `Internal` запрещает контейнерам лишь исход�
 | Файл | Где выполняется | Что |
 |---|---|---|
 | `compose.monitoring.yaml` | halogen-хост | `mon-node-exporter`, `mon-blackbox`, `mon-collector`; поднимается вместе с фазой 1 (`name: halogen-stack`) |
-| `monitoring/prometheus.yml` | halogen-хост | цели скрейка + `remote_write`; адрес и пароль приходят из окружения (`$MON_PUSH_URL`), в файле их нет |
+| `monitoring/prometheus.yml.in` | halogen-хост | шаблон: цели скрейка + `remote_write`; плейсхолдеры `$LAN_IP`/`$MON_PUSH_URL` подставляет `make mon-render` (prometheus их сам не раскрывает), в git рендер не ездит |
 | `monitoring/blackbox.yml` | halogen-хост | модули проб: LAN-путь 8731 и публичный 443 |
 | `scripts/mon-wg-textfile.sh` | halogen-хост, **root-крон** | WG-хендшейки в textfile-каталог node-exporter |
 | `monitoring/alerts.yml` | не смонтирован | правила; канон порогов, движок их не читает (п. 9) |
@@ -195,11 +195,23 @@ skopeo inspect --raw docker://docker.io/prom/prometheus:latest | sha256sum
    (RFC 6761), публичные резолверы её не отдадут, поэтому источник имени —
    внутренний DNS роутера (тот же приём, что `halogen-server.local`, вопрос 7.4
    CLAUDE.md) или запись в `/etc/hosts`;
-3. `make mon-up` (поднимает и фазу 1: это тот же compose-проект;
-   пересоздаются только контейнеры с изменившейся конфигурацией), затем
-   `make mon-check` и `make mon-receiver-check` (последний бьёт по VM из
-   контейнера коллектора — по тому же маршруту, которым едут метрики);
-4. WG-хендшейки (опционально): создать каталог и root-крон — шапка
+3. **`make mon-render`** — собрать `monitoring/prometheus.rendered.yml` из
+   шаблона `monitoring/prometheus.yml.in` и `.env`. Это не опция: prometheus
+   3.17.0 **не раскрывает `$VAR` в своём конфиге** (замер 2026-12-13), и без
+   рендера `remote_write` уходит строкой `$MON_PUSH_URL`
+   (`unsupported protocol scheme ""` в логе), а blackbox пробует хост с именем
+   `$LAN_IP`. В рендере реальные адреса, поэтому он вне git (`.gitignore`), и
+   монтируется в контейнер именно он. Цель — предок `make mon-up`, руками её
+   вызывать не обязательно, но после любой правки `.env` конфигурация меняется
+   только через рендер. Если файл удалить руками, podman создаст на этом пути
+   каталог, и prometheus упадёт с «config file is a directory» — лечится
+   повторным `make mon-render`;
+4. `make mon-up` — поднимает **только три контейнера коллектора**: имена сервисов
+   в цели обязательны, потому что `up -d` без имён прогоняет podman-compose по
+   всему проекту (у `MON_COMPOSE` два файла) и перезапускает фазу 1 — проверено
+   2026-12-13. Затем `make mon-check` и `make mon-receiver-check` (последний бьёт
+   по VM из контейнера коллектора — по тому же маршруту, которым едут метрики);
+5. WG-хендшейки (опционально): создать каталог и root-крон — шапка
    `scripts/mon-wg-textfile.sh`.
 
 ### 6.1 Про сами машины (замеры 2026-12-13)
@@ -233,6 +245,8 @@ skopeo inspect --raw docker://docker.io/prom/prometheus:latest | sha256sum
    но не слушают»; проверять заведомо слушающими портами (`:3000`, `:8428`),
    иначе сеть и неподнятый сервис неотличимы. Пройден 2026-12-13 →
    `VictoriaMetrics is Healthy.`;
+   там же рядом — рендер: `make mon-render` обязан отрабатывать молча-успешно
+   (он сам и проверяет, что в конфиге не осталось нераскрытых плейсхолдеров);
 1. `make mon-receiver-check` — то же, но из контейнера коллектора, то есть по
    маршруту метрик: `/-/healthy` и `api/v1/query?query=up`, где среди серий
    есть наши (`cluster="halogen"`);

@@ -10,3 +10,6 @@ data/
 # root-кроном на хосте, в git не ездит. Каталог при этом обязан быть в репозитории.
 monitoring/textfile/*
 !monitoring/textfile/.gitkeep
+# Конфиг коллектора собирается из шаблона и .env (`make mon-render`): в нём
+# реальные адреса и, если когда-нибудь появится auth, пароль приёмника.
+monitoring/prometheus.rendered.yml

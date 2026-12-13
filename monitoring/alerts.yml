@@ -191,3 +191,33 @@ groups:
         annotations:
           summary: "коллектор не успевает отправить метрики"
           description: "monitoring.dda.srv недоступен или принимает медленно. Ретенция коллектора — 2 суток: дольше метрики начнут теряться."
+
+  # textfile-слой хоста (t03): GPU через sysfs без третьего проброса и
+  # состояние контейнеров. Осторожность: textfile-коллектор НЕ чистит
+  # протухшие файлы — если скрипт умер после первой записи, значение замрёт
+  # и absent() не сработает; это известно и принято.
+  - name: host-gpu-and-containers
+    rules:
+      - alert: StackContainerDown
+        expr: 'halogen_container_up == 0'
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "контейнер стека {{ $labels.name }} не running"
+          description: "Источник — textfile-коллектор node-exporter (scripts/mon-containers-textfile.sh), `podman ps` от halogen. Для halogen-mon-* можно смягчить фильтром {name!~\"halogen-mon-.*\"}."
+
+      - alert: GpuVramNearFull
+        expr: 'halogen_gpu_vram_used_bytes / (halogen_gpu_vram_total_bytes > 0) > 0.95'
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "VRAM занят больше чем на 95%"
+          description: "Фильтр `> 0` в знаменателе — защита от нулевой/разделяемой VRAM (Strix Halo). Порог по аналогии с KVPoolNearFull; источник — sysfs amdgpu (scripts/mon-gpu-textfile.sh)."
+
+      - alert: GpuMetricsMissing
+        expr: 'absent(halogen_gpu_busy_percent)'
+        for: 30m
+        labels: {severity: info}
+        annotations:
+          summary: "GPU-метрики не появляются в textfile"
+          description: "Скрипт не отработал ни разу (нет amdgpu, sysfs нечитаем — тогда в логе крона ошибка прав). После первой успешной записи протухание не видно — см. шапку группы."

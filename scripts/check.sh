@@ -524,7 +524,7 @@ sec_B() {
   fi
 
   # сети podman
-  local nets n wan inwan
+  local nets n wan inwan monn inmon
   nets=$($PODMAN network ls --format '{{.Name}}' 2>/dev/null | grep -E '^halogen-stack[-_]')
   if [ -z "$nets" ]; then
     skip "сетей проекта (halogen-stack_*) не найдено — стек не поднят?"
@@ -533,9 +533,17 @@ sec_B() {
       if $PODMAN network inspect "$n" 2>/dev/null | tr -d '[:space:]' | grep -q '"internal":true'; then
         pass "$n — internal (без шлюза)"
       else
+        # Со шлюзом имеют право ходить ровно две сети, и каждая — под одну
+        # задачу. `wan` — squid, единственный путь web-ui наружу. `monitoring` —
+        # mon-blackbox (пробы идут на АДРЕС ХОСТА 10.80.0.1: в rootless
+        # внутренняя сеть маршрута до хоста не даёт, поэтому «сделать monitoring
+        # internal» ломает обе пробы) и mon-collector (remote_write на
+        # monitoring.dda.srv). Участники проверяются рядом: сеть со шлюзом с
+        # посторонним контейнером внутри — провал, а не «ну там мониторинг».
         case "$n" in
-          *wan*) info "$n — со шлюзом (так и задумано: в ней только squid)" ;;
-          *)     fail "$n — НЕ internal: у участников есть путь наружу" ;;
+          *wan*)        info "$n — со шлюзом (так и задумано: в ней только squid)" ;;
+          *monitoring*) info "$n — со шлюзом (blackbox пробует адрес хоста, collector шлёт remote_write)" ;;
+          *)            fail "$n — НЕ internal: у участников есть путь наружу" ;;
         esac
       fi
     done
@@ -548,6 +556,20 @@ sec_B() {
         pass "в $wan только halogen-egress-proxy"
       else
         fail "в $wan контейнеры: $inwan — ждём только halogen-egress-proxy"
+      fi
+    fi
+    # Вторая сеть со шлюзом перечисляется явно: «в monitoring ровно blackbox и
+    # collector» — граница, которую молча не двигают. mon-node-exporter держим
+    # в `internal`: наружу ему не нужно ничего, а монтирует он /:/host:ro.
+    monn=$(printf '%s\n' "$nets" | grep 'monitoring' | head -n 1)
+    if [ -n "$monn" ]; then
+      inmon=$($PODMAN ps --filter "network=$monn" --format '{{.Names}}' 2>/dev/null | sort | tr '\n' ' ')
+      if [ -z "$inmon" ]; then
+        skip "не удалось список участников $monn (фильтр podman ps не сработал)"
+      elif [ "$inmon" = "halogen-mon-blackbox halogen-mon-collector " ]; then
+        pass "в $monn только halogen-mon-blackbox и halogen-mon-collector"
+      else
+        fail "в $monn контейнеры: $inmon — ждём halogen-mon-blackbox и halogen-mon-collector"
       fi
     fi
   fi

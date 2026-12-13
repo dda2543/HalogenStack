@@ -43,9 +43,9 @@ VictoriaMetrics на `monitoring.dda.srv`, `POST /api/v1/write` на порту 
  │ podman-сеть internal (без шлюза)          │   │ сеть monitoring, Internal=true│
  │   halogen-flash-server:8731  /metrics     │   │  victoria-metrics :8428 ◄write│
  │   (web-ui, auth-provider — тоже видны)    │   │  grafana :3000 (datasource VM)│
- │              ▲                            │   │  victoria-logs, blackbox      │
- │ podman-сеть monitoring (bridge, со шлюзом)│   │  Quadlet, репозиторий человека│
- │   mon-node-exporter :9100                 │   │  dda2543/monitoring — не наш  │
+ │   mon-node-exporter :9100                 │   │  victoria-logs, blackbox      │
+ │              ▲                            │   │  Quadlet, репозиторий человека│
+ │ podman-сеть monitoring (bridge, со шлюзом)│   │  dda2543/monitoring — не наш  │
  │   mon-blackbox      :9115                 │   └───────────────────────────────┘
  │   mon-collector (prometheus) ─────────────┼──remote_write──► (только наружу)
  └───────────────────────────────────────────┘
@@ -57,9 +57,17 @@ halogen-хост** — то есть третий-четвёртый опубл�
 зафиксированного «ровно два проброса» (CLAUDE.md §1.2). Push стоит дороже в
 другом месте, и это надо называть прямо:
 
-- `mon-collector` — **второй контейнер в стеке с исходящим маршрутом** (первый —
-  `egress-proxy`), и он же сидит в `internal`, то есть видит `halogen`,
-  `web-ui` и `internal-auth-provider` как соседи.
+- **исходящий маршрут есть не у одного контейнера, а у трёх**: `egress-proxy`
+  (принят как путь web-ui наружу), `mon-collector` (remote_write на Pi) и
+  `mon-blackbox`. Третьим blackbox оказался не по недосмотру: его пробы идут на
+  **адрес хоста** `10.80.0.1:8731` и `:443`, а в rootless podman внутренняя сеть
+  маршрута до хоста не даёт — «просто сделать `monitoring` internal» гасит обе
+  пробы. Отсюда граница, за которую молча не выходят: в сети со шлюзом сидят
+  ровно blackbox и collector, а `mon-node-exporter` убран в `internal`
+  (2026-12-13) — наружу ему не нужно ничего, а монтирует он `/:/host:ro`.
+  Состав проверяет `scripts/check.sh` (§B). Сам `mon-collector` сидит и в
+  `internal`, то есть видит `halogen`, `web-ui` и `internal-auth-provider`
+  как соседи.
 - Ограничение «только до monitoring.dda.srv» подменой адреса в `.env` не
   достигается: у bridge-сети общий NAT через хост. **Решение человека от
   2026-12-13 (вопрос 7.8): принимается как есть** — четвёртое принятое

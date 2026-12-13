@@ -72,8 +72,10 @@ bash scripts/check.sh --self-test      # самопроверка парсеро
   `/dev/nvme0n1p1` (не на `/`); движок подтвердил дисковый слой строкой
   `prompt cache on DISK at … budget 640 GiB`.
 - B: слушатель только `<LAN_IP>:8731`, наружу не светятся 8080/3128/9000;
-  `internal`, `egress`, `public` — internal, в `wan` только
-  `halogen-egress-proxy`; forward-auth: `401` без ключа и с bogus, `200` с
+  `internal`, `egress`, `public` — internal; со шлюзом ровно две сети и с
+  фиксированным составом: в `wan` одна `halogen-egress-proxy`, в `monitoring`
+  одна `halogen-mon-blackbox` и `halogen-mon-collector` (`mon-node-exporter`
+  держим в `internal`); forward-auth: `401` без ключа и с bogus, `200` с
   валидным, query-строки (`?` и `?x=1`) не режутся, голый `/v1` идёт в API,
   `/healthz` с LAN-пути `200`.
 - C: SSE идёт потоком, `/v1/messages` по `x-api-key` (путь Claude Code) → `200`,
@@ -445,9 +447,11 @@ FAIL'ами, инверсия проверок RAM-only → дисковый к�
       `docs/admin-client-macos.md`.
 - [ ] Сети: имена посмотреть через `podman network ls` (префикс проекта —
       `halogen-stack`, разделитель зависит от версии podman-compose). У
-      `internal`, `egress` и `public` — `"internal": true`; в `wan` только
-      egress-proxy:
-      `podman network inspect <wan> --format '{{range .Containers}}{{.Name}} {{end}}'`.
+      `internal`, `egress` и `public` — `"internal": true`. Со шлюзом ровно две,
+      и состав в них фиксированный: в `wan` одна egress-proxy, в `monitoring`
+      одна mon-blackbox и mon-collector (`mon-node-exporter` держим в
+      `internal` — наружу ему не нужно ничего, а монтирует он `/:/host:ro`):
+      `podman network inspect <сеть> --format '{{range .Containers}}{{.Name}} {{end}}'`.
 - [ ] У web-ui нет прямого пути наружу (ожидаем таймаут/refused):
       `podman exec halogen-web-ui python -c "import socket;socket.create_connection(('1.1.1.1',443),4)"`
 - [ ] halogen не видит LAN/интернет:

@@ -26,10 +26,14 @@
 name: halogen-stack
 
 networks:
-  # Единственная сеть файла со шлюзом. Нужна ровно на один маршрут: remote_write
-  # на monitoring.dda.srv. Это второй контейнер в стеке с исходящим маршрутом
-  # (первый — egress-proxy), и он же сидит в `internal` — разбор риска и вариант
-  # ограничения nft'ом: docs/admin-monitoring.md §2.
+  # Единственная сеть файла со шлюзом, и участников в ней ровно два —
+  # mon-blackbox и mon-collector. Первому нужен путь до АДРЕСА ХОСТА: пробы идут
+  # на 10.80.0.1:8731 и :443, а это wg0 хоста; в rootless внутренняя сеть
+  # маршрута до хоста не даёт, поэтому «просто сделать monitoring internal»
+  # ломает обе пробы. Второму нужен remote_write на monitoring.dda.srv.
+  # mon-node-exporter отсюда убран в `internal` (см. его сервис): наружу ему не
+  # нужно ничего. Разбор риска и вариант ограничения nft'ом —
+  # docs/admin-monitoring.md §2; участники проверяются scripts/check.sh (§B).
   monitoring:
     driver: bridge
 
@@ -41,8 +45,12 @@ services:
     image: docker.io/prom/node-exporter:v1.13.1
     container_name: halogen-mon-node
     restart: unless-stopped
-    networks: [monitoring]
-    # Портов на хосте НЕТ: скрейпит его только mon-collector по сети `monitoring`.
+    networks: [internal]
+    # Портов на хосте НЕТ: скрейпит его только mon-collector, а он в `internal`
+    # тоже — имени достаточно. В `monitoring` (единственная сеть файла со
+    # шлюзом) этот контейнер держать нечем: наружу ему не нужно ничего, а
+    # /:/host:ro — самый ценный из всех наших пробросов, и лишний маршрут
+    # наружу у контейнера с ним не должен появляться молча.
     # Хостовые метрики берутся из примонтированного корня: канонический приём
     # node_exporter — `--path.rootfs=/host` поверх bind-монта `/` с rslave
     # (тогда /host/proc и /host/sys — настоящие proc/sys хоста, а не контейнера).

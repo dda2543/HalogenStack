@@ -105,7 +105,7 @@ monitoring-хоста нет с 2026-12-13: приёмник там чужой �
 | halogen `/metrics` | `halogen:engine_up`, `queue_wait_longest_seconds`, `queue_gave_up_total` | жив ли движок, а не только front end |
 | node-exporter | `node_memory_MemAvailable_bytes`, `node_filesystem_avail_bytes` | запас под рост KV-пула; `/srv/halogen-cache` и `/` |
 | node-exporter (textfile) | `halogen_wg_peers_stale` | путь агентов мёртв раньше, чем это заметят пользователи |
-| blackbox | `probe_success`, `probe_status_code` | 8731 с LAN/WG-пути (`/healthz` = 200) и 443 публичным `Host` |
+| blackbox | `probe_success` (код ответа — под другим именем, см. п. 7/8) | 8731 с LAN/WG-пути и 443 публичным `Host`; `probe_success = 1` уже означает «код из `valid_status_codes`», отдельная проверка на 403 не нужна |
 | blackbox | `probe_ssl_earliest_cert_expiry` | срок сертификата (сейчас там self-signed предполёта — алерт загорится сразу) |
 | сам коллектор | `prometheus_remote_storage_samples_{in_total,total,pending,retried_total,failed_total}` | monitoring.dda.srv лёг, и метрики начинают теряться. Отправленное — в `samples_total`: метрики `…_sent_total` в 3.17.0 нет (перечисление живого коллектора, 2026-12-13) |
 
@@ -263,25 +263,46 @@ skopeo inspect --raw docker://docker.io/prom/prometheus:latest | sha256sum
 4.1. `podman logs halogen-mon-node | grep -i error` — часть коллекторов в
    rootless-контейнере отваливается по правам (температуры, SMART мы отключили
    заранее, остальное видно здесь). Это не авария, но список нужно увидеть один
-   раз, чтобы потом не путать его с регрессией;
+   раз, чтобы потом не путать его с регрессией. **Пройдено 2026-12-13, две
+   находки:**
+   4.1.1. `diskstats … "Failed to open directory, disabling udev device
+   properties" path=/run/udev/data` — ожидаемо в rootless (udev-каталога в
+   контейнере нет), отключает только свойства устройств у diskstats;
+   4.1.2. раз в 30 с — `error gathering metrics: 16 error(s) occurred …
+   node_filesystem_* … was collected before with the same name and label
+   values`, и в тексте ровно два mountpoint'а: `/run` и `/tmp` (device
+   `tmpfs`). 16 = 2 × 8 — восемь метрик файловой системы на два mountpoint'а.
+   Причина: `/` примонтирован рекурсивно (`/host` с rslave), поэтому хостовые
+   `/host/run` и `/host/tmp` после снятия префикса rootfs становятся `/run` и
+   `/tmp` — и совпадают с собственными tmpfs контейнера (наш `tmpfs: /tmp` и
+   `/run` из образа). Клиентская библиотека отбрасывает ДУБЛЬ, остальные метрики
+   скрейка это не касается (`up = 1`, `/` и `/srv/halogen-cache` на месте).
+   Цена: какая из двух копий выжила — хостовая или контейнерная — по лейблу
+   не различить, и лог растёт: пачка дублей — одна строка ~5 KiB, то есть
+   ~15 MiB/сутки на каждого node-exporter'а.
 5. единицы: `podman exec halogen-mon-collector wget -qO-
-   'http://localhost:9090/api/v1/query?query=llamacpp:kv_cache_usage_ratio'` —
-   если значение больше 1, поправить порог `KVPoolNearFull` в
-   `monitoring/alerts.yml`;
-5.1. **имена с двоеточием через VM.** Тот же запрос, но к приёмнику: `curl
-   -s 'http://<MON_IP>:8428/api/v1/query?query=llamacpp:kv_cache_usage_ratio'`.
-   Это проверка, а не формальность: `halogen:` и `llamacpp:` приезжают как есть,
-   а поведение VM на таких именах нами не измерено — справочников по VM в
-   песочнице нет;
-6. дисковый слой: `halogen:cache_disk_enabled == 1` (иначе алерт
-   `CacheDiskTierOff` — и это правда, а не ложняк);
+   'http://localhost:9090/api/v1/query?query=llamacpp:kv_cache_usage_ratio'`.
+   **Пройдено 2026-12-13: `0.6826171875` — значит шкала 0…1**, и записанный
+   порог `KVPoolNearFull > 0.95` верен, правок в `monitoring/alerts.yml` не
+   требуется;
+5.1. **имена с двоеточием через VM.** Тот же запрос, но к приёмнику. **Пройдено
+   2026-12-13**: VM вернула ту же серию и то же значение, `cluster="halogen"`
+   приехал — `halogen:` и `llamacpp:` не ломают приём;
+6. дисковый слой: `halogen:cache_disk_enabled == 1`. **Пройдено 2026-12-13: 1**
+   (и это независимое подтверждение строки `prompt cache on DISK` из лога
+   движка — CLAUDE.md §1.2);
 7. правила никуда не загружены и это ожидаемо: у VM движка правил нет, `vmalert`
    на Pi не стоит (п. 9). Пороги из `monitoring/alerts.yml` на этом прогоне
    проверяются вручную, запросами к VM — группы `halogen-engine`,
    `kv-pool-and-cache`, `prompt-cache-disk`, `host`, `probes-and-shipping`;
-8. `probe_success == 1` по обеим пробам; `probe_status_code` на публичной —
-   200/302, а не 403 (403 здесь означал бы, что проба пришла с неправильным
-   `Host`);
+8. `probe_success == 1` по обеим пробам — **пройдено 2026-12-13**. Отдельная
+   проверка «код не 403» не нужна и была избыточной: `valid_status_codes` в
+   `monitoring/blackbox.yml` не даёт пробе считаться успешной ни на 403, ни на
+   что-то вне списка (у LAN-модуля пустой список = любой 2xx, у публичного —
+   200/302/307), то есть `probe_success = 1` УЖЕ означает «нужный код». При этом
+   запрос `probe_status_code` пуст — у http-пробера blackbox код ответа
+   экспортируется под другим именем, и искать его надо перечислением
+   `{__name__=~"probe_.+"}`, а не догадкой;
 9. приёмник НЕ глушить: на Pi чужой стек, там же VictoriaLogs и Grafana. Простой
    приёмника моделируется на нашей стороне — временно выставить в `.env`
    заведомо мёртвый `MON_PUSH_URL` и посмотреть, что `pending` растёт, а после

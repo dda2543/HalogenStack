@@ -437,7 +437,11 @@ MON_COMPOSE      := -f compose.yaml -f compose.monitoring.yaml
 # показывает: длинные лейблы съедают лимит (проверено 2026-12-13 на
 # prometheus_remote_storage_* — значение отрезалось на 220-м байте). Поэтому
 # сначала режем JSON на серии, потом печатаем «instance = значение».
-MON_PRETTY = sed 's/},{/}\n{/g' | sed -n 's/.*"instance":"\([^"]*\)".*"value":\[[^,]*,"\([0-9.e+]*\)".*/  \1 = \2/p'
+# `; echo` в конце обязательно: busybox wget (образ prom/*) отдаёт JSON без
+# завершающего \n, а GNU sed на последней строке его не добавляет — без эха
+# вывод склеивается со следующим блоком (прогон 2026-12-13: `…= 1# up у
+# blackbox-джобов…`). Все три обращения к MON_PRETTY — в конце строки рецепта.
+MON_PRETTY = sed 's/},{/}\n{/g' | sed -n 's/.*"instance":"\([^"]*\)".*"value":\[[^,]*,"\([0-9.e+]*\)".*/  \1 = \2/p'; echo
 # То же для запросов без лейблов (sum(...)) — только значение.
 MON_VALUE  = sed -n 's/.*"value":\[[^,]*,"\([0-9.e+]*\)".*/\1/p'
 
@@ -520,8 +524,14 @@ mon-check: ## готов ли коллектор, что видят скрейк
 	# процесса (инстанс — нераскрытый плейсхолдер, `up = 1` при `probe_success = 0`),
 	# на чистом томе молчало blackbox-public, которого ещё не случилось. `systime()`
 	# не используем: на хосте mawk, а он её не знает, время приходит от `date`.
-	@v=$$($(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/query?query=sum(process_start_time_seconds)' | $(MON_VALUE) | head -1); \
-	if [ -z "$$v" ]; then echo "аптайм не прочитать — коллектор не отвечает на запрос"; else \
+	# Селектор `job="collector"` обязателен: без него sum() складывает старты ВСЕХ
+	# скрейкаемых процессов, а `process_start_time_seconds` есть и у node-exporter.
+	# Замер 2026-12-13: две серии → s = 2n → ответ ровно `−n`, то есть
+	# `−1797187732 с` (минус текущий epoch), и «рано» печаталось поверх
+	# проработавшего сутках коллектора. Скобки и кавычки в URL — percent-encoded,
+	# как в mon-receiver-check.
+	@v=$$($(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/query?query=sum(process_start_time_seconds%7Bjob%3D%22collector%22%7D)' | $(MON_VALUE) | head -1); \
+	if [ -z "$$v" ]; then echo "аптайм не прочитать: коллектор не отвечает на запрос ИЛИ job=collector ещё не скрейпнут (первый скрейк — до 30 с)"; else \
 	  up=$$(awk -v n="$$(date +%s)" -v s="$$v" 'BEGIN { printf "%d", n - s }'); \
 	  printf 'коллектор жив: %s с\n' "$$up"; \
 	  if [ "$$up" -lt 60 ]; then echo "рано: меньше минуты — lookback может показывать серии прошлого процесса, а не все скрейки успели; probe_* и очереди не верить"; fi; \
@@ -549,8 +559,13 @@ mon-check: ## готов ли коллектор, что видят скрейк
 	# «ошибок нет» проверяем сами, а не кодом возврата: у пайплайна его задаёт
 	# последний командный сегмент, `tail` всегда возвращает 0, и прежний `|| echo`
 	# не печатался никогда (замер 2026-12-13 — при пустом логе цель молчала).
-	@log=$$($(PODMAN) logs --since 15m halogen-mon-collector 2>&1 | grep -iE 'error|context deadline|remote write' | tail -n 20 || true); \
-	if [ -n "$$log" ]; then printf '%s\n' "$$log"; else echo "за 15 минут ошибок в логе коллектора нет"; fi
+	# `failed to send|retrying` добавлены специально: строка ретрая удалённого
+	# приёма — WARN, и слова `error` в ней нет (в тексте err — «Post …: dial tcp
+	# …», «server misbehaving»), то есть прежний набор её не ловил, хотя абзац
+	# выше обещает ровно её. Уровень в справочниках по Prometheus не сверяли —
+	# паттерн на него и не опирается.
+	@log=$$($(PODMAN) logs --since 15m halogen-mon-collector 2>&1 | grep -iE 'error|context deadline|remote write|failed to send|retrying' | tail -n 20 || true); \
+	if [ -n "$$log" ]; then printf '%s\n' "$$log"; else echo "за 15 минут ошибок и ретраев remote_write в логе коллектора нет"; fi
 
 # `podman images` принимает ровно ОДИН фильтр имени (проверено на сервере
 # 2026-12-13: три имени → «accepts at most 1 arg(s), received 3», exit 125),

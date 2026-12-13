@@ -254,7 +254,11 @@ skopeo inspect --raw docker://docker.io/prom/prometheus:latest | sha256sum
    проверен, `Explore` отдаёт `up` с нашими лейблами;
 3. `make mon-check` на halogen-хосте — в ответе `query?query=up` все четыре
    цели равны `1` (`halogen`, `node`, `blackbox-*`, `collector`), и `pending`
-   с `failed_total` очереди remote_write не растут;
+   с `failed_total` очереди remote_write не растут. Про доставку одним снимком
+   решения нет: `pending` различается только в динамике (второй прогон — меньше
+   или больше), а `failed_total = 0` ничего не доказывает (ретраи его не двигают).
+   Точку «доехало» ставит `make mon-receiver-check` — серии `up{cluster="halogen"}`
+   на самой VictoriaMetrics;
 4.1. `podman logs halogen-mon-node | grep -i error` — часть коллекторов в
    rootless-контейнере отваливается по правам (температуры, SMART мы отключили
    заранее, остальное видно здесь). Это не авария, но список нужно увидеть один

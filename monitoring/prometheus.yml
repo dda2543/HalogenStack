@@ -7,11 +7,18 @@
 # существующая VictoriaMetrics на monitoring.dda.srv, `POST /api/v1/write` на порту
 # 8428. Протокол remote_write тот же, путей и флагов на той стороне мы не трогаем.
 #
-# Про `$VAR`: Prometheus раскрывает переменные окружения в собственном конфиге,
-# а не podman-compose (файл монтируется как есть, compose его не интерполирует).
-# Значения приходят из environment в compose.monitoring.yaml, те — из .env.
-# Поэтому адрес и пароль в этом файле не записаны: при пустом MON_PUSH_URL
-# Prometheus не поднимется, а `make mon-up` падает раньше на GUARD_MON_PUSH.
+# Про `$VAR` — ВНИМАНИЕ, проверено измерением 2026-12-13: Prometheus 3.17.0 НЕ
+# раскрывает переменные окружения в своём конфиге. Файл монтируется как есть
+# (compose его тоже не интерполирует), и `$MON_PUSH_URL` доезжает до remote_write
+# текстом: в логе коллектора `Post "$MON_PUSH_URL": unsupported protocol scheme ""`,
+# `up{cluster="halogen"}` в приёмнике пуст. Прежняя формулировка «Prometheus
+# раскрывает `$VAR` сам» была неверна и снята.
+#
+# Значения для подстановки живут в .env (LAN_IP, MON_PUSH_URL), способ подстановки
+# — НЕ ВЫБРАН (рендер на make / entrypoint / литералы): см. /notes/entrypoint.md.
+# До выбора этот файл нерабочий: blackbox пробует хост с именем `$LAN_IP`, а
+# remote_write не имеет схемы. Пустой MON_PUSH_URL и раньше ловился — `make mon-up`
+# падает на GUARD_MON_PUSH до подъёма.
 
 global:
   scrape_interval: 30s

@@ -108,9 +108,12 @@ services:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z
       - mon_tsdb:/prometheus
     environment:
-      # Значения читает сам Prometheus: он раскрывает `$VAR` в своём конфиге из
-      # окружения контейнера (docs/admin-monitoring.md §3). Так адрес и пароль
-      # не попадают в файл конфига, а приходят из .env через compose.
+      # Переменные в окружении контейнера ЕСТЬ (проверено: `podman exec
+      # halogen-mon-collector sh -c 'echo $MON_PUSH_URL'` даёт адрес), но сам
+      # Prometheus 3.17.0 их в своём конфиге не раскрывает — см. шапку
+      # monitoring/prometheus.yml. Способ подстановки не выбран, поэтому эти
+      # строки пока только кормят `make mon-receiver-check` (он читает их
+      # оболочкой) и не делают метрики рабочими.
       LAN_IP: ${LAN_IP:?LAN_IP не задан — blackbox не знает, что пробовать}
       MON_PUSH_URL: ${MON_PUSH_URL:?MON_PUSH_URL не задан — remote_write некуда слать}
       MON_PUSH_USER: ${MON_PUSH_USER:-}

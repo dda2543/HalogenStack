@@ -477,10 +477,12 @@ mon-check: ## готов ли коллектор, что видят скрейк
 	# провалившаяся проба — это HTTP 200 с probe_success=0. Без этой строки
 	# мёртвая цель выглядит зелёной (ловушка подтверждена 2026-12-13).
 	@printf 'probe_success:\n'; $(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/query?query=probe_success' | $(MON_PRETTY)
-	# Очередь remote_write числами, а не только грепом по логу: ненулевой pending
-	# растёт = приёмник лёг, и это единственный признак до того, как данные потеряны.
-	# sum(...) — чтобы.series была без лейблов: url="$MON_PUSH_URL" длиннее, чем
-	# любой разумный лимит вывода, и значение в сыром JSON до него не доезжает.
+	# Очередь remote_write числами, а не только грепом по логу. Ловушка 2026-12-13:
+	# failed_total = 0 НЕ означает «всё доставляется» — ретраи его не двигают, он
+	# растёт только на безвозвратно отброшенном. Ранний признак беды — растущий
+	# pending и WARN «Failed to send batch, retrying» в логе (последняя строка).
+	# sum(...) — чтобы серия пришла без лейблов: url=... длиннее любого разумного
+	# лимита вывода, и значение в сыром JSON до него не доезжает.
 	@for q in prometheus_remote_storage_samples_pending prometheus_remote_storage_samples_failed_total; do \
 	  v=$$($(PODMAN) exec halogen-mon-collector wget -qO- "http://localhost:9090/api/v1/query?query=sum($$q)" | $(MON_VALUE) | head -1); \
 	  printf '%s = %s\n' "$$q" "$${v:-нет серии}"; \

@@ -164,7 +164,7 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "проба {{ $labels.instance }} не проходит"
-          description: "Для 8731 — мёртв LAN/WG-вход LLM, для 443 — мёртв публичный путь WebUI. Отличить «контейнер лежит» от «Caddy отвечает 403 по замыслу» помогает код в probe_status_code."
+          description: "Для 8731 — мёртв LAN/WG-вход LLM, для 443 — мёртв публичный путь WebUI. Отличить «контейнер лежит» от «Caddy отвечает 403 по замыслу» помогает код в probe_http_status_code (имя подтверждено перечислением 2026-12-13; метрики `probe_status_code` не бывает)."
 
       - alert: CertExpiringSoon
         expr: 'probe_ssl_earliest_cert_expiry - time() < 7 * 86400'

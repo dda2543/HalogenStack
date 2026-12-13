@@ -29,6 +29,11 @@ modules:
   # маскировала бы настоящий ответ. С боевым сертификатом Let's Encrypt строку
   # убрать — и тогда же эта проба станет проверкой срока сертификата
   # (probe_ssl_earliest_cert_expiry, алерт CertExpiringSoon).
+  #
+  # Пока строка стоит, проба НЕ падает и на истёкший срок: Go с InsecureSkipVerify
+  # не проверяет ни цепь, ни validity. Срок виден только из метрики: текущий
+  # self-signed истекает 2026-12-17, и тогда `probe_ssl_earliest_cert_expiry`
+  # уйдёт в прошлое, а `probe_success` останется единицей.
   https_2xx_public:
     prober: http
     timeout: 15s

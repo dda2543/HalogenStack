@@ -105,7 +105,7 @@ monitoring-хоста нет с 2026-12-13: приёмник там чужой �
 | halogen `/metrics` | `halogen:engine_up`, `queue_wait_longest_seconds`, `queue_gave_up_total` | жив ли движок, а не только front end |
 | node-exporter | `node_memory_MemAvailable_bytes`, `node_filesystem_avail_bytes` | запас под рост KV-пула; `/srv/halogen-cache` и `/` |
 | node-exporter (textfile) | `halogen_wg_peers_stale` | путь агентов мёртв раньше, чем это заметят пользователи |
-| blackbox | `probe_success` (код ответа — под другим именем, см. п. 7/8) | 8731 с LAN/WG-пути и 443 публичным `Host`; `probe_success = 1` уже означает «код из `valid_status_codes`», отдельная проверка на 403 не нужна |
+| blackbox | `probe_success`, `probe_http_status_code` | 8731 с LAN/WG-пути и 443 публичным `Host`; `probe_success = 1` уже означает «код из `valid_status_codes`», отдельная проверка на 403 не нужна. Имя метрики кода подтверждено перечислением 2026-12-13: `probe_http_status_code`, а не `probe_status_code` |
 | blackbox | `probe_ssl_earliest_cert_expiry` | срок сертификата (сейчас там self-signed предполёта — алерт загорится сразу) |
 | сам коллектор | `prometheus_remote_storage_samples_{in_total,total,pending,retried_total,failed_total}` | monitoring.dda.srv лёг, и метрики начинают теряться. Отправленное — в `samples_total`: метрики `…_sent_total` в 3.17.0 нет (перечисление живого коллектора, 2026-12-13) |
 
@@ -280,6 +280,14 @@ skopeo inspect --raw docker://docker.io/prom/prometheus:latest | sha256sum
    Цена: какая из двух копий выжила — хостовая или контейнерная — по лейблу
    не различить, и лог растёт: пачка дублей — одна строка ~5 KiB, то есть
    ~15 MiB/сутки на каждого node-exporter'а.
+   4.1.3. **разрешение той неясности (2026-12-13): выжила хостовая копия** —
+   `/run` = 24.4 GiB и `/tmp` = 61.1 GiB (хостовые tmpfs, по половине RAM у
+   `/tmp`), контейнерный tmpfs был бы 0.03 GiB. Значит метрики правильные, а
+   отброшен именно мусор, и `mount-points-exclude` НЕ лечит ничего полезного: он
+   вырезал бы и выжившую хостовую пару. Шум оставлен как есть; тот же корень
+   объясняет `/etc/hostname`, `/etc/hosts` и `/etc/resolv.conf` в списке
+   файловых систем: bind-монтиры podman отчитываются той ФС, на которой лежат
+   (поэтому у `/etc/resolv.conf` размер хостового `/run`).
 5. единицы: `podman exec halogen-mon-collector wget -qO-
    'http://localhost:9090/api/v1/query?query=llamacpp:kv_cache_usage_ratio'`.
    **Пройдено 2026-12-13: `0.6826171875` — значит шкала 0…1**, и записанный
@@ -302,7 +310,25 @@ skopeo inspect --raw docker://docker.io/prom/prometheus:latest | sha256sum
    200/302/307), то есть `probe_success = 1` УЖЕ означает «нужный код». При этом
    запрос `probe_status_code` пуст — у http-пробера blackbox код ответа
    экспортируется под другим именем, и искать его надо перечислением
-   `{__name__=~"probe_.+"}`, а не догадкой;
+   `{__name__=~"probe_.+"}`, а не догадкой. **Имя подтверждено 2026-12-13:
+   `probe_http_status_code`**, обе пробы отдают 200;
+   8.1. **остережение про то же перечисление.** Приём `sum by
+   (__name__)({__name__=~"…_.+"})`, который разобрал очередь remote_write, на
+   пробах вводит в заблуждение: он СКЛАДЫВАЕТ две пробы. Из расшифровки видно,
+   где это обманывает — «400» в коде ответа есть 200 + 200, «8» в
+   `probe_ip_protocol` есть IP-версия 4 + 4 (метрика хранит версию, а не код),
+   «3.1» в `probe_http_version` есть HTTP/1.1 от reverse-proxy плюс h2 от waf.
+   Складывать по имени безопасно только счётчики, gauge надо читать по сериям;
+   8.2. **срок сертификата и две ловушки рядом.**
+   `probe_ssl_earliest_cert_expiry` = 1797550576 = **2026-12-17T23:36:16Z** —
+   self-signed предполёта живёт ~4 суток, и `CertExpiringSoon` (порог 7 суток)
+   горит с первого дня, как и задумано. При `insecure_skip_verify: true` проба на
+   истечение НЕ отреагирует: Go с этим флагом не проверяет ни цепь, ни срок, так
+   что метрика — единственный сигнал (предсказание проверяется 17.12). Рядом
+   вторая ловушка: `probe_ssl_last_chain_expiry_timestamp_seconds` при пустой
+   верифицированной цепи равен `-62135596800` — это нулевое время Go
+   (0001-01-01), и любое правило про срок обязано такое отбрасывать, иначе алерт
+   срабатывает всегда;
 9. приёмник НЕ глушить: на Pi чужой стек, там же VictoriaLogs и Grafana. Простой
    приёмника моделируется на нашей стороне — временно выставить в `.env`
    заведомо мёртвый `MON_PUSH_URL` и посмотреть, что `pending` растёт, а после

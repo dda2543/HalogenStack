@@ -433,6 +433,14 @@ cert-renew: ## продлить сертификаты и перезапусти
 # и GUARD_MON_BIND из файла убраны: на Pi мы не разворачиваем ничего, только шлём.
 MON_COMPOSE      := -f compose.yaml -f compose.monitoring.yaml
 
+# Ответ /api/v1/query — один JSON в строку, и `head -c` по нему значения не
+# показывает: длинные лейблы съедают лимит (проверено 2026-12-13 на
+# prometheus_remote_storage_* — значение отрезалось на 220-м байте). Поэтому
+# сначала режем JSON на серии, потом печатаем «instance = значение».
+MON_PRETTY = sed 's/},{/}\n{/g' | sed -n 's/.*"instance":"\([^"]*\)".*"value":\[[^,]*,"\([0-9.e+]*\)".*/  \1 = \2/p'
+# То же для запросов без лейблов (sum(...)) — только значение.
+MON_VALUE  = sed -n 's/.*"value":\[[^,]*,"\([0-9.e+]*\)".*/\1/p'
+
 # Пустой MON_PUSH_URL — это Prometheus, который либо не стартует с невнятной
 # ошибкой remote_write, либо молча копит метрики локально. Проверка — по образцу
 # GUARD_LAN_IP: различает «передан пустым из окружения» и «нет в .env».
@@ -440,10 +448,16 @@ GUARD_MON_PUSH = if [ -n "$${MON_PUSH_URL+x}" ]; then test -n "$$MON_PUSH_URL" |
 
 .PHONY: mon-up mon-down mon-ps mon-logs mon-check mon-versions mon-receiver-check
 
+# Имена сервисов в `up` обязательны. Без них podman-compose прогоняет up по всему
+# проекту (у MON_COMPOSE два файла, то есть вся фаза 1): проверено 2026-12-13 на
+# первом подъёме — halogen-flash-server, auth-provider, reverse-proxy, web-ui и
+# squid были остановлены и подняты заново, причём остановка squid и
+# auth-provider дошла до SIGKILL по таймауту stop_signal. `halogen-waf` не тронут
+# только потому, что его в этих двух файлах нет. mon-down уже работает по именам.
 mon-up: ## фаза 3: коллектор метрик на этом хосте (node + blackbox + prometheus → monitoring.dda.srv)
 	@$(GUARD_LAN_IP)
 	@$(GUARD_MON_PUSH)
-	$(COMPOSE) $(MON_COMPOSE) up -d
+	$(COMPOSE) $(MON_COMPOSE) up -d mon-node-exporter mon-blackbox mon-collector
 
 mon-down: ## остановить только коллектор (стек и waf остаются; `down` без имён снял бы весь проект)
 	$(COMPOSE) $(MON_COMPOSE) stop mon-node-exporter mon-blackbox mon-collector
@@ -458,12 +472,18 @@ mon-logs: ## логи коллектора (follow)
 # уберут, замена — `podman run --rm --network halogen-stack_monitoring ...`.
 mon-check: ## готов ли коллектор, что видят скрейки и доходит ли remote_write
 	@$(PODMAN) exec halogen-mon-collector wget -qO- http://localhost:9090/-/ready || echo "коллектор не отвечает на /-/ready"
-	@$(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/query?query=up' | head -c 900; echo
+	@printf 'up:\n'; $(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/query?query=up' | $(MON_PRETTY)
+	# up у blackbox-джобов означает «blackbox ответил», а НЕ «проба успешна»:
+	# провалившаяся проба — это HTTP 200 с probe_success=0. Без этой строки
+	# мёртвая цель выглядит зелёной (ловушка подтверждена 2026-12-13).
+	@printf 'probe_success:\n'; $(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/query?query=probe_success' | $(MON_PRETTY)
 	# Очередь remote_write числами, а не только грепом по логу: ненулевой pending
 	# растёт = приёмник лёг, и это единственный признак до того, как данные потеряны.
+	# sum(...) — чтобы.series была без лейблов: url="$MON_PUSH_URL" длиннее, чем
+	# любой разумный лимит вывода, и значение в сыром JSON до него не доезжает.
 	@for q in prometheus_remote_storage_samples_pending prometheus_remote_storage_samples_failed_total; do \
-	  printf '%s ' "$$q"; \
-	  $(PODMAN) exec halogen-mon-collector wget -qO- "http://localhost:9090/api/v1/query?query=$$q" | head -c 220; echo; \
+	  v=$$($(PODMAN) exec halogen-mon-collector wget -qO- "http://localhost:9090/api/v1/query?query=sum($$q)" | $(MON_VALUE) | head -1); \
+	  printf '%s = %s\n' "$$q" "$${v:-нет серии}"; \
 	done
 	@$(PODMAN) logs --since 15m halogen-mon-collector 2>&1 | grep -iE 'error|context deadline|remote write' | tail -n 20 || echo "за 15 минут ошибок в логе коллектора нет"
 
@@ -489,9 +509,15 @@ mon-versions: ## образы мониторинга: тег, id, дата + а�
 mon-receiver-check: ## жив ли приёмник (VictoriaMetrics) и видны ли в нём наши метрики
 	@$(PODMAN) exec halogen-mon-collector sh -c 'base=$${MON_PUSH_URL%%/api/v1/write}; \
 	echo "приёмник: $$base"; \
-	wget -qO- "$$base/-/healthy" || echo "не отвечает /-/healthy: проверять путь halogen-хост → monitoring.dda.srv (docs/admin-monitoring.md п. 6), таймаут и refused — разные причины"; \
-	echo; \
-	wget -qO- "$$base/api/v1/query?query=up" | head -c 600; echo'
+	wget -qO- "$$base/-/healthy" || echo "не отвечает /-/healthy: проверять путь halogen-хост → monitoring.dda.srv (docs/admin-monitoring.md п. 6), таймаут и refused — разные причины"; echo'
+	# Главный признак, что remote_write действительно едет: наши серии по
+	# external_labels.cluster. Пусто = приёмник жив, а метрик от нас нет. Запрос
+	# без фильтра возвращает чужие серии стенда и создаёт видимость успеха —
+	# первый прогон 2026-12-13 показал ровно это. Кавычки percent-encoded:
+	# вложенность кавычек внутри sh -c в рецепте не читается.
+	@printf 'наши up в приёмнике:\n'
+	@$(PODMAN) exec halogen-mon-collector sh -c 'wget -qO- "$${MON_PUSH_URL%%/api/v1/write}/api/v1/query?query=up%7Bcluster%3D%22halogen%22%7D"' | $(MON_PRETTY)
+	@printf 'свои серии приёмника (что запрос вообще прошёл): '; $(PODMAN) exec halogen-mon-collector sh -c 'wget -qO- "$${MON_PUSH_URL%%/api/v1/write}/api/v1/query?query=count%20by%20(job)%20(up)"' | head -c 300; echo
 
 # Список строится из `##`-комментариев у целей, поэтому он не устаревает: цель без
 # комментария сюда не попадёт. Регулярки — без ленивых квантификаторов: на сервере

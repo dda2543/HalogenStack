@@ -462,8 +462,16 @@ mon-check: ## готов ли коллектор, что видят скрейк
 	@$(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/query?query=up' | head -c 900; echo
 	@$(PODMAN) logs --since 15m halogen-mon-collector 2>&1 | grep -iE 'error|context deadline|remote write' | tail -n 20 || echo "за 15 минут ошибок в логе коллектора нет"
 
-mon-versions: ## какие образы мониторинга реально подтянуты (из этого пинить по digest)
-	@$(PODMAN) images --format 'name={{.Repository}}:{{.Tag}} digest={{.Digest}} id={{.ID}} created={{.Created}}' docker.io/prom/prometheus:latest docker.io/prom/node-exporter:latest docker.io/prom/blackbox-exporter:latest
+# `podman images` принимает ровно ОДИН фильтр имени (проверено на сервере
+# 2026-12-13: три имени → «accepts at most 1 arg(s), received 3», exit 125),
+# поэтому цикл, а не список. Архитектура печатается рядом намеренно: halogen-хост
+# amd64, monitoring.dda.srv — Raspberry Pi (arm64), и digest из `podman images`
+# здесь arch-specific — пинить по нему нельзя (docs/admin-monitoring.md п. 5).
+mon-versions: ## образы мониторинга: тег, id, дата + архитектура этого хоста
+	@for i in prom/prometheus prom/node-exporter prom/blackbox-exporter grafana/grafana; do \
+	  $(PODMAN) images --format 'name={{.Repository}}:{{.Tag}} id={{.ID}} created={{.Created}}' $$i; \
+	done
+	@$(PODMAN) info --format '{{.Host.Arch}}' | sed 's/^/архитектура хоста: /'
 
 # Следующие четыре цели выполняются НЕ здесь, а на monitoring.dda.srv (репозиторий
 # клонируется туда, .env там свой). Смонтированные пути относительные — поэтому

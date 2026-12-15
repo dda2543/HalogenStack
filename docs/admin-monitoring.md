@@ -229,6 +229,17 @@ skopeo inspect --raw docker://docker.io/prom/prometheus:latest | sha256sum
    `scripts/mon-wg-textfile.sh` (root, WG-хендшейки) и
    `scripts/mon-net-textfile.sh` (от `halogen`, хостовый трафик и линк:
    `node_network_*` у нас про netns контейнера экспортёра, а не про хост).
+   Поднято на сервере 2026-12-15: четыре крона GPU/контейнеры/датчики/сеть
+   обновляются раз в минуту, `node_textfile_mtime_seconds` по всем пяти файлам
+   свежий.
+
+**`make down` снимает и коллектор, а `make up` его обратно не поднимает.**
+Все три compose-файла лежат в одном pod'е `pod_halogen-stack`, поэтому `down`
+(он добирает остатки через `podman pod rm -f`) убирает и контейнеры мониторинга
+— проверено 2026-12-15: после `make down` → `make up` все шесть серий
+оборвались на 22:08:45, а `up{cluster="halogen"}` в instant-запросе ещё пять
+минут отвечал `1` (ловушка каталога про lookback). После любого `make down`
+нужно `make mon-up`, и только потом делать вид, что мониторинг жив.
 
 ### 6.1 Про сами машины (замеры 2026-12-13)
 

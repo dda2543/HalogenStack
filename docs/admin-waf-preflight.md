@@ -199,6 +199,15 @@ podman exec halogen-waf cat /proc/net/route          # нет строки 0.0.0
 контейнеров. **Не путать это с `make public-up` «как есть» при живом полном стеке:
 другой набор `-f` пересоздал бы фазу 1 целиком.**
 
+Аргумент `CERTS_DIR=` доезжает до контейнера, а не только до guard'а (make
+экспортирует команднострочные переменные в рецепты, compose читает окружение
+поверх `.env`). Замер 2026-12-15: при **полностью отсутствующем** `CERTS_DIR` в
+`.env` `podman inspect halogen-waf` по `.Mounts` показал `secrets/certs.local →
+/etc/caddy/certs`. Проверять надо именно монтирование: `grep CERTS_DIR .env` не
+отвечает на вопрос, а пока в обоих каталогах что-то лежит, «совпало» и «не
+совпало» выглядят одинаково. В `./secrets/certs` с 10.12 лежит **прежний
+self-signed** — `GUARD_CERTS` проверяет читаемость, а не происхождение файла.
+
 Правка одного только `Caddyfile.waf` не требует `waf-build` (конфиг приходит
 bind-монтом), но требует **пересоздания** контейнера: `podman rm -f halogen-waf` и
 `public-up` теми же аргументами. Пропущенное пересоздание выглядит как «мы это
@@ -686,7 +695,10 @@ ss -ltnp | grep ':443\b' || echo "443 свободен"
 
 1. Боевой сертификат: `make cert CERT_EMAIL=…` (в `./secrets/certs`, не в
    `certs.local`), затем `make public-up` **без** `CERTS_DIR=` — чтобы
-   вернулся дефолт.
+   вернулся дефолт. Перед этим убедиться, что в `./secrets/certs` оказался
+   именно Let's Encrypt, а не прежний self-signed от 10.12: `openssl x509 -in
+   ./secrets/certs/fullchain.pem -noout -issuer -enddate` — у self-signed
+   issuer = subject, а срок — 7 дней.
 2. `PUBLIC_BIND_IP` — адрес WAN/VLAN-интерфейса (см. `docs/admin-public.md` §1.6),
    и проверить, что из LAN в 443 напрямую не попасть.
 3. Наружная часть чек-листа — §E.2 (`docs/server-test-checklist.md`).

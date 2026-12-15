@@ -101,7 +101,7 @@ down: ## остановить стек (весь pod проекта: в нём �
 # транзитивное `--requires` — удаление требуемого контейнера не проходит
 # («has dependent containers», прогон 2026-12-15 на 9 контейнерах). Поэтому при
 # полном стеке guard отказывает, и единственный честный путь — `make down`.
-GUARD_ONLY_PHASE1 = extra=$$($(PODMAN) ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^halogen-(waf|mon-)' | tr '\n' ' '); if [ -n "$$extra" ]; then echo "в pod'е есть $$extra — они привязаны к фазе 1 через depends_on, снять фазу 1 выборочно нельзя: make down"; exit 1; fi
+GUARD_ONLY_PHASE1 = extra=$$($(PODMAN) ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^halogen-(waf|mon-)' | paste -sd' ' -); if [ -n "$$extra" ]; then echo "в pod'е есть $$extra — они привязаны к фазе 1 через depends_on, снять фазу 1 выборочно нельзя: make down"; exit 1; fi
 
 halogen-down: ## снять только фазу 1 (парная к halogen-up); при полном стеке — make down
 	@$(GUARD_ONLY_PHASE1)

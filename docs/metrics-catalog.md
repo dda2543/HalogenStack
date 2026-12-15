@@ -320,7 +320,7 @@ sensor="Tctl"` = 66 — процессор; `chip="amdgpu", sensor="edge"` = 66 
 |---|---|---|---|---|
 | `halogen_net_receive_bytes_total{device}` | counter | байты | приём интерфейса хоста | `rate(halogen_net_receive_bytes_total{device="wg0"}[5m])` |
 | `halogen_net_transmit_bytes_total{device}` | counter | байты | передача интерфейса хоста | `rate(halogen_net_transmit_bytes_total{device="enp195s0"}[5m])` |
-| `halogen_net_carrier{device}` | gauge | 0/1 | линк; метрики **нет** для интерфейсов без `carrier` в sysfs (туннельные, у WireGuard зависит от драйвера) | `halogen_net_carrier{device="enp195s0"} == 0` |
+| `halogen_net_carrier{device}` | gauge | 0/1 | линк; метрики **нет** для интерфейсов без `carrier` в sysfs — у нас такого нет: `carrier` читается и у `enp195s0`, и у `wg0` (замер 2026-12-15, оба = 1) | `halogen_net_carrier{device="enp195s0"} == 0` |
 
 Самопроверка без сервера: `/notes/tools/mon-net-selftest.sh` (подставное дерево
 sysfs; PASS 19 · FAIL 0). Смысл панели: `wg0` — единственный путь агентов, и по
@@ -328,6 +328,11 @@ sysfs; PASS 19 · FAIL 0). Смысл панели: `wg0` — единствен
 Счётчики — обычные counter, `rate()` переживает перезагрузку хоста; если крон
 умрёт, прирост станет нулём (свежести textfile-файла коллектор не проверяет,
 §10.9).
+
+Доставка подтверждена из VM 2026-12-15 21:48 UTC, сразу после подъёма крона:
+шесть серий (два устройства × три имени), `carrier` = 1 у обоих, счётчики
+растут — `rate(...[10m])` = 27.2 KB/s на `enp195s0` и 24.6 KB/s на `wg0`
+(туннель — почти половина входящего, в панель он и просится рядом).
 
 ## 6. Группа 4 — проб (blackbox)
 

@@ -154,7 +154,7 @@ HALOGEN_CACHE_DIR_HOST=/srv/halogen-cache/prompt-cache
 
 1. `prompt-cache` существует только на диске (§3) — физически не даст записать
    не туда;
-2. `GUARD_CACHE_DIR` в `Makefile` — `make up` и `make public-up` падают до
+2. `GUARD_CACHE_DIR` в `Makefile` — `make up`, `make halogen-up` и `make public-up` падают до
    интерполяции, если путь не задан, или он (или его родитель) не является
    точкой монтирования, или **его устройство совпадает с устройством `/`**
    (последнее закрывает дыру «каталог прямо в `/`»: `/` — тоже точка
@@ -196,9 +196,10 @@ make cache-info                                 # устройство, заня
 
 1. закомментировать `HALOGEN_CACHE_DIR`, `HALOGEN_CACHE_DISK_GIB`,
    `HALOGEN_CACHE_PRUNE_OLD` в `compose.yaml` и убрать том `/cache`;
-2. закомментировать `GUARD_CACHE_DIR` в рецептах `up`/`public-up` (иначе `make up`
-   продолжит требовать диск);
-3. `make up`.
+2. закомментировать `GUARD_CACHE_DIR` в рецептах `up`/`halogen-up`/`public-up`
+   (иначе `make up` продолжит требовать диск);
+3. `make halogen-up` — фаза 1 без waf и коллектора: откат не должен зависеть от
+   сертификатов и `PUBLIC_BIND_IP`, которые требует `make up`.
 
 Цена отката известна: после рестарта все разговоры холодные, ≈62 с на 131k
 токенов. Именно это состояние было штатным с 2026-10-28 по 2026-11-12.

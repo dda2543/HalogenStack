@@ -48,7 +48,7 @@ make key-rotate NAME=webui     # новое значение V (показыва
 # 1) .env: WEBUI_SERVICE_KEY=V   — seed для ЧИСТОГО тома
 # 2) БД: значение в админке (Admin → Settings → External Connections)
 #    или командой ниже
-make up                        # пересоздать web-ui
+make halogen-up                # пересоздать web-ui
 ```
 
 Почему нужен шаг 2: Open WebUI при старте дописывает в БД только **отсутствующие**

@@ -146,7 +146,7 @@ make cert-renew     # certbot renew + podman restart halogen-waf
 
 ```bash
 make public-down   # снимает и фазу 2, и фазу 1
-make up            # вернуться к фазе 1 (без waf)
+make halogen-up    # вернуться к фазе 1 (без waf)
 ```
 
 Снять только waf, оставив фазу 1: `podman stop halogen-waf`.

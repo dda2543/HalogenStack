@@ -661,7 +661,7 @@ waf-validate` → `podman rm -f halogen-waf` → `public-up`, скрипт то�
 
 ```bash
 make public-down                 # снимает и фазу 2, и фазу 1
-make up                          # вернуться к фазе 1 (без waf)
+make halogen-up                  # вернуться к фазе 1 (без waf)
 rm -rf ./secrets/certs.local     # self-signed не должен пережить проверку
 ss -ltnp | grep ':443\b' || echo "443 свободен"
 ```

@@ -385,6 +385,46 @@ sec_A() {
   elif printf '%s' "$log" | grep -q 'halogen: draft head '; then
     pass "draft head подхвачен: $(printf '%s' "$log" | grep -m1 'halogen: draft head ' | cut -c1-110)"
   fi
+  # Vision-башня (вопрос CLAUDE.md §7.1, значение — HALOGEN_VISION_TOWER в .env).
+  # Сверяем три места: что задано в .env/окружении, что попалось в контейнер
+  # (compose интерполирует при создании) и что напечатал entrypoint в логе старта.
+  # Расхождение реалистично: `.env` поправили, а контейнер не пересоздали — тогда
+  # «картинки включены», а движок по-прежнему отвечает 400 на каждый скриншот.
+  local vt_want vt_want_state vt_env vt_env_state vt_state
+  vt_want=$(cfg_get HALOGEN_VISION_TOWER)
+  case "$vt_want" in ""|0|no|false|off) vt_want_state=off ;; *) vt_want_state=on ;; esac
+  if printf '%s' "$envjson" | grep -q 'HALOGEN_VISION_TOWER'; then
+    vt_env=$(printf '%s' "$envjson" | sed -n 's/.*HALOGEN_VISION_TOWER=\([^"]*\).*/\1/p' | head -n 1)
+    case "$vt_env" in ""|0|no|false|off) vt_env_state=off ;; *) vt_env_state=on ;; esac
+  else
+    vt_env=; vt_env_state=absent
+  fi
+  # Строки entrypoint: `vision ON, tower <путь>` либо «sidecar is present but NOT
+  # loaded» — они печатаются до загрузки модели, то есть в начале лога (см. выше
+  # про head -n 200).
+  if printf '%s' "$log" | grep -q 'halogen: vision ON, tower'; then vt_state=on
+  elif printf '%s' "$log" | grep -q 'vision sidecar is present but NOT loaded'; then vt_state=off
+  else vt_state=unknown; fi
+  if [ "$vt_env_state" = absent ]; then
+    fail "в окружении контейнера нет HALOGEN_VISION_TOWER — контейнер создан до её появления, пересоздайте (make halogen-up)"
+  elif [ "$vt_env_state" != "$vt_want_state" ]; then
+    fail "vision: в .env/окружении '$vt_want', а в контейнере '$vt_env' — compose применит значение только при пересоздании контейнера"
+  elif [ "$vt_state" = unknown ]; then
+    skip "в начале лога нет ни 'vision ON', ни 'sidecar is present but NOT loaded' — загляните в полный лог (ротация)"
+  elif [ "$vt_state" != "$vt_want_state" ]; then
+    fail "vision: лог старта говорит '$vt_state', по .env ждём '$vt_want_state' — контейнер поднят со старым окружением, пересоздайте"
+  elif [ "$vt_want_state" = off ]; then
+    pass "vision выключен (как в .env): картинка → 400, текст побитово как в сборке без башни"
+  else
+    pass "vision включён: $(printf '%s' "$log" | grep -m1 'halogen: vision ON, tower' | cut -c1-100)"
+    # Цена башни — место в бюджете устройства, и HALOGEN_KV_POOL_FIT (дефолт 1)
+    # вправе понизить запрошенный пул: CHANGELOG 0.13.9 описывает случай 128 GB
+    # машины, где с башней стало 262144 вместо 524288. Форму стартовой строки про
+    # пул мы ещё не снимали живьём (прогон — docs/admin-vision.md), поэтому здесь
+    # только цифра и отсылка, без FAIL'а по угаданному формату.
+    local poolwant; poolwant=$(printf '%s' "$envjson" | sed -n 's/.*HALOGEN_KV_POOL_POSITIONS=\([0-9]*\).*/\1/p' | head -n 1)
+    info "  сверить с логом старта: запрошен пул ${poolwant:-не задан} позиций; если движок его понизил — решение о размере пересматривается (§7.2)"
+  fi
   # 0.20.7: режим одновременности стал дефолтным (ход при temperature 0 не
   # зависит от числа одновременных запросов). Раскрывается на >4 запросах только
   # с HALOGEN_KV_SLOTS=16 — у нас 4 слотов, это решение не менялось (§7.2).
@@ -717,6 +757,20 @@ sec_C() {
              -d "$(printf '{"model":"%s","max_tokens":8,"messages":[{"role":"user","content":"ок"}]}' "$model")" \
              "$BASE/v1/messages")
       expect_code "/v1/messages по x-api-key (путь Claude Code)" "200" "$code"
+
+      # Картинка сквозь весь путь агента (WG → reverse-proxy → forward-auth →
+      # движок) — единственный способ проверить vision по почению, а не по логу.
+      # Ожидаемый код зависит от HALOGEN_VISION_TOWER в .env: без башни движок
+      # обязан ответить 400 с именем флага, с башней — 200. PNG 1x1: справочник
+      # разрешает картинки меньше 256x256 (их апскейлят, reference docs/images.md).
+      local png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+      local want_img=400 img_label="выключен"
+      case "$(cfg_get HALOGEN_VISION_TOWER)" in ""|0|no|false|off) ;; *) want_img=200 img_label="включён" ;; esac
+      code=$(curl -s -o /dev/null --max-time 90 -w '%{http_code}' -H "x-api-key: $KEY" \
+             -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
+             -d "$(printf '{"model":"%s","max_tokens":8,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"%s"}},{"type":"text","text":"ок"}]}]}' "$model" "$png")" \
+             "$BASE/v1/messages")
+      expect_code "/v1/messages с картинкой (vision $img_label)" "$want_img" "$code"
     fi
   fi
 

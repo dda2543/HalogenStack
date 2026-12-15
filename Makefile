@@ -47,6 +47,16 @@ GUARD_CACHE_DIR = if [ -n "$${HALOGEN_CACHE_DIR_HOST+x}" ]; then test -n "$$HALO
 # что у GUARD_LAN_IP выше: страховка не может раскрыться молча.
 GUARD_PUBLIC_BIND_IP = if [ -n "$${PUBLIC_BIND_IP+x}" ]; then test -n "$$PUBLIC_BIND_IP" || { echo "PUBLIC_BIND_IP передан пустым окружением — 443 waf опубликовался бы на 0.0.0.0"; exit 1; }; else grep -qE '^[[:space:]]*(export[[:space:]]+)?PUBLIC_BIND_IP[[:space:]]*=[[:space:]]*[^[:space:]]' .env 2>/dev/null || { echo "PUBLIC_BIND_IP не задан ни в окружении, ни в .env — 443 waf опубликовался бы на 0.0.0.0; задайте аргументом (make up PUBLIC_BIND_IP=10.80.0.1) или в .env"; exit 1; }; fi
 
+# Vision-башня (вопрос §7.1 CLAUDE.md) выключена пустым HALOGEN_VISION_TOWER;
+# включается `1` (sidecar рядом с чекпойнтом) или абсолютным путём внутри
+# контейнера. Guard печатает состояние ДО старта и сверяет файл на хосте: при
+# включённой башне и отсутствующем sidecar'е entrypoint выходит кодом 1, и «стек
+# не поднялся» выглядел бы поломкой стека, а не пропущенным файлом. Относительный
+# путь не принимаем: entrypoint проверяет его от CWD контейнера, а не от /models.
+# Значение читается как у прочих guard'ов: окружение перебивает .env; чтение из
+# .env идёт с `tr -d '\r'`, иначе файл с CRLF дал бы «не понимаю» вместо ошибки.
+GUARD_VISION = if [ -n "$${HALOGEN_VISION_TOWER+x}" ]; then v="$$HALOGEN_VISION_TOWER"; else v=$$(grep -E '^[[:space:]]*(export[[:space:]]+)?HALOGEN_VISION_TOWER[[:space:]]*=' .env 2>/dev/null | tail -n 1 | tr -d '\r' | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$$//; s/^"(.*)"$$/\1/'); fi; case "$${v:-}" in ""|0|no|false|off) echo "vision: выключен (HALOGEN_VISION_TOWER='$${v:-}') — запрос с картинкой даст 400"; ;; 1|auto|yes|true) $(MODELS_DIR_SH); f="$$d/$(VISION_FILE)"; if [ ! -f "$$f" ]; then echo "vision включён (HALOGEN_VISION_TOWER=$$v), а файла нет: $$f — entrypoint выйдет кодом 1; положить: make model-update ONLY=$(VISION_FILE)"; exit 1; fi; echo "vision: включён, $$f ($$(du -h "$$f" | cut -f1)) — после подъёма прочесть строку 'kv pool:' в логе старта, docs/admin-vision.md"; ;; /*) $(MODELS_DIR_SH); hp=; case "$$v" in /models/*) hp="$$d/$${v#/models/}";; esac; if [ -n "$$hp" ] && [ ! -f "$$hp" ]; then echo "vision включён, а файла на хосте нет: HALOGEN_VISION_TOWER=$$v соответствует $$hp — положить: make model-update ONLY=$(VISION_FILE)"; exit 1; fi; if [ -n "$$hp" ]; then echo "vision: включён, $$v (на хосте $$hp, $$(du -h "$$hp" | cut -f1)) — после подъёма прочесть строку 'kv pool:' в логе старта, docs/admin-vision.md"; else echo "vision: включён, путь $$v вне /models — его существование сверяет только entrypoint"; fi ;; *) echo "HALOGEN_VISION_TOWER='$${v:-}' не понимаю: нужно пусто или 0 (выключено), 1 (файл рядом с чекпойнтом) либо абсолютный путь внутри контейнера (/models/...)"; exit 1 ;; esac
+
 .PHONY: init up halogen-up halogen-down down build logs halogen-logs ps halogen-ps cache-info key-add key-rotate key-rm key-list whitelist-add whitelist-rm whitelist-list
 
 init: ## создать пустой secrets/keys.acl и .env из примеров
@@ -58,10 +68,12 @@ up: mon-render ## весь стек: фаза 1 + waf + коллектор (сн
 	@$(GUARD_CACHE_DIR)
 	@$(GUARD_CERTS)
 	@$(GUARD_PUBLIC_BIND_IP)
+	@$(GUARD_VISION)
 	$(COMPOSE) $(ALL_COMPOSE) up -d --build
 halogen-up: ## только фаза 1: LLM, web-ui, auth-provider, reverse-proxy, egress
 	@$(GUARD_LAN_IP)
 	@$(GUARD_CACHE_DIR)
+	@$(GUARD_VISION)
 	$(COMPOSE) -f compose.yaml up -d --build
 # podman-compose стек НЕ разбирает: podman не даёт удалить контейнер, пока на
 # него есть ссылка `--requires` (она же `depends_on`), а порядок снятия compose
@@ -160,12 +172,17 @@ cache-info: ## состояние дискового prompt-кэша (устро
 HF_REPO       ?= peonist-ai/halogen-qwen3.8-flash-next
 DRAFTER_FILE  ?= qwen38-flash-next-drafter-r2-ht4.hgn
 DRAFTER_BYTES ?= 1488276864
+# Имя vision sidecar'а для НАШЕЙ геометрии (flash_next): его ищет entrypoint при
+# HALOGEN_VISION_TOWER=1 (reference deploy/entrypoint.sh, vision_name()). У другой
+# геометрии другое имя — при смене чекпойнта менять здесь, GUARD_VISION и
+# MODEL_FILES берут значение отсюда.
+VISION_FILE   ?= qwen38-flash-next-vision.hgn
 
 # Что считаем «файлами модели»: чекпойнт, n-gram-таблица, vision sidecar, draft
 # head и прежняя голова (последняя — только чтобы показать её в model-info;
 # model-update её не трогает, если её нет). Имена — из entrypoint образа и из
 # CHANGELOG пина; источник расхождения «нет в раздаче» — тоже этот список.
-MODEL_FILES    ?= qwen38-flash-next-v2.hgn qwen38-flash-next-ngram.hgn qwen38-flash-next-vision.hgn $(DRAFTER_FILE) qwen38-flash-next-drafter-r2.hgn
+MODEL_FILES    ?= qwen38-flash-next-v2.hgn qwen38-flash-next-ngram.hgn $(VISION_FILE) $(DRAFTER_FILE) qwen38-flash-next-drafter-r2.hgn
 
 # Пороги стоимости, в GiB. Замер на сервере 2026-12-02: sha256sum таблицы 47.68
 # GiB — 1m33s, то есть ≈0.52 GiB/с; чекпойнт 62.11 GiB — ещё ≈2 минуты. Полная

@@ -201,7 +201,7 @@ VM на `monitoring.dda.srv` **одна на два стенда**: в той ж
 | `node_pressure_cpu_waiting_seconds_total` | counter | секунды | PSI: ожидание CPU | `rate(node_pressure_cpu_waiting_seconds_total[5m])` |
 | `node_pressure_memory_waiting_seconds_total` | counter | секунды | PSI: ожидание памяти | `rate(node_pressure_memory_waiting_seconds_total[5m])` |
 | `node_pressure_io_stalled_seconds_total` | counter | секунды | PSI: I/O без прогресса | `rate(node_pressure_io_stalled_seconds_total[5m])` |
-| `node_disk_read_bytes_total`, `node_disk_written_bytes_total` | counter | байты | активность диска prompt-кэша (`nvme0n1`) | `rate(node_disk_written_bytes_total[5m])` |
+| `node_disk_read_bytes_total`, `node_disk_written_bytes_total` | counter | байты | активность дисков хоста (`/proc/diskstats` не netns — здесь всё честно); **имени устройства не верят**: 2026-12-15 `/srv/halogen-cache` сидит на `/dev/nvme1n1p1`, прирост записей 6.4 MB/s против 0.14 на системном | `rate(node_disk_written_bytes_total{device="<тот, что под mountpoint>"}[5m])` |
 | `node_disk_io_time_seconds_total` | counter | секунды | занятость диска | `rate(node_disk_io_time_seconds_total[5m])` |
 | `node_network_receive_bytes_total`, `node_network_transmit_bytes_total` | counter | байты | трафик, **но не хоста**: netns самого `mon-node-exporter`, в VM только `eth0` и `lo` (замер 2026-12-15), `enp195s0` и `wg0` не приезжают (§10.13) | для хоста непригодны |
 | `node_network_up`, `node_network_carrier` | gauge | 0/1 | то же: netns контейнера, `enp195s0`/`wlp194s0` в VM нет, поэтому историю 2026-11-13 про Wi-Fi здесь читать нельзя — только по `scripts/diag-stall.sh` и логам хоста (§10.13) | для хоста непригодны |
@@ -286,7 +286,10 @@ sensor="Tctl"` = 66 — процессор; `chip="amdgpu", sensor="edge"` = 66 
 37.9, `Sensor2` = 43.9); `chip="eno1"` — PHY и MAC проводного порта (по 55);
 `chip="mt7925_phy0"` — Wi-Fi карта (45); `chip="acpitz", sensor="temp1"` = 20 —
 **та самая заглушка, в панели её быть не должно**. SMART-блока два контроллера:
-`disk="nvme0"` (диск prompt-кэша) и `disk="nvme1"`; на момент замера
+`disk="nvme0"` и `disk="nvme1"` — **какой из них prompt-кэш, под вопросом**:
+2026-12-15 раздел `/srv/halogen-cache` приезжает с `/dev/nvme1n1p1`, а не с
+`nvme0n1`, как записано в `CLAUDE.md`; сверять не по имени, а по
+`node_filesystem_*{mountpoint="/srv/halogen-cache"}` → `device`. На момент замера
 `percentage_used` = 1 и 0, `available_spare_percent` = 100 у обоих,
 `media_errors_total` = 0.
 
@@ -301,6 +304,28 @@ sensor="Tctl"` = 66 — процессор; `chip="amdgpu", sensor="edge"` = 66 
 температур штатный диапазон этой машины ещё не измерен. Значение `disk` — имя
 контроллера (`nvme0`). Если `smartctl` на хосте не установлен, SMART-блок не
 публикуется вовсе (видно как `absent()`), температуры при этом остаются.
+
+### 5.6 textfile сеть — `поднят 2026-12-15`
+
+Четвёртый крон, `scripts/mon-net-textfile.sh`, идёт от `halogen` (sysfs
+мирно доступен на чтение, root не нужен — в отличие от `wg show`). Появился
+именно потому, что `node_network_*` у нас про контейнер экспортёра (§10.13):
+счётчики читаются прямо из `/sys/class/net/<dev>/statistics/`, то есть с хоста,
+где netns настоящий. Интерфейсы по умолчанию — `enp195s0` (uplink VLAN 20) и
+`wg0` (туннель агентов); список задаётся `NET_IFACES` или аргументом.
+
+| Метрика | Тип | Единицы | Что читать | Запрос |
+|---|---|---|---|---|
+| `halogen_net_receive_bytes_total{device}` | counter | байты | приём интерфейса хоста | `rate(halogen_net_receive_bytes_total{device="wg0"}[5m])` |
+| `halogen_net_transmit_bytes_total{device}` | counter | байты | передача интерфейса хоста | `rate(halogen_net_transmit_bytes_total{device="enp195s0"}[5m])` |
+| `halogen_net_carrier{device}` | gauge | 0/1 | линк; метрики **нет** для интерфейсов без `carrier` в sysfs (туннельные, у WireGuard зависит от драйвера) | `halogen_net_carrier{device="enp195s0"} == 0` |
+
+Самопроверка без сервера: `/notes/tools/mon-net-selftest.sh` (подставное дерево
+sysfs; PASS 19 · FAIL 0). Смысл панели: `wg0` — единственный путь агентов, и по
+замеру хоста 2026-12-15 на него пришлось 2.4 GiB из 3.8 GiB всего входящего.
+Счётчики — обычные counter, `rate()` переживает перезагрузку хоста; если крон
+умрёт, прирост станет нулём (свежести textfile-файла коллектор не проверяет,
+§10.9).
 
 ## 6. Группа 4 — проб (blackbox)
 
@@ -517,6 +542,24 @@ PromQL как есть, кавычек не требуют; сквозь `remote
 `node_sockstat_*` — про контейнер (`Tcp_CurrEstab = 1`, `sockstat_TCP_inuse = 0`
 при живом стеке). Ни одна из этих метрик не годится для выводов о хосте. Что
 делать с панелью — `/notes/questions.md` 7.11.
+
+**10.14. Что в `node_*` хостовое, а что — про контейнер экспортёра.**
+Сверено живыми запросами 2026-12-15 по включённым у нас коллекторам — список
+закрытый:
+
+| Семейство | Источник | Чей узел |
+|---|---|---|
+| `node_cpu_*`, `node_load*`, `node_vmstat_*`, `node_memory_*`, `node_pressure_*`, `node_filefd_*`, `node_disk_*`, `node_intr*`, `node_schedstat_*`, `node_boot_time_seconds`, `node_time_seconds` | `/proc/stat`, `/proc/meminfo`, `/proc/vmstat`, `/proc/pressure`, `/proc/diskstats`, `/proc/interrupts`, `/proc/schedstat` — всё вне namespace'ов | **хост**; значения сверены: `MemTotal` = 131 209 895 936, 32 CPU, диски `dm-0`/`nvme0n1`/`nvme1n1`, аптайм 6.2 суток |
+| `node_thermal_zone_temp` | `/sys/class/thermal` | **хост** (наш `acpitz` — заглушка, §5.5) |
+| `node_network_*` | `/proc/net/dev` **и** `/sys/class/net` | **контейнер**: только `eth0` и `lo` (§10.13) |
+| `node_netstat_*`, `node_sockstat_*`, `node_nf_conntrack_*`, `node_softnet_*` | `/proc/net/*` | **контейнер**: `Tcp_CurrEstab = 1`, `TCP_inuse = 0`, `nf_conntrack_entries = 0` при живом стеке |
+| `node_uname_info` | `uname(2)` | **пополам**: `release`/`version`/`machine` — ядро хоста, а `nodename = 04d4b856abfe` — hostname контейнера, не `dda` |
+| `node_filesystem_*` | `/proc/self/mountinfo` + `statfs` | **mount ns контейнера**: настоящие разделы видны через bind `/` и значения у них хостовые, но рядом едет мусор контейнера (`/etc/hostname`, `/etc/hosts`, `/etc/resolv.conf` как tmpfs) — фильтр по `mountpoint` обязателен (§10.10) |
+
+Практический вывод: для выводов о хосте не годятся все сетевые семейства,
+`node_uname_info.nodename` и любая панель «по устройствам» без фильтра.
+Хостовые трафик и линк берутся из `halogen_net_*` (§5.6), а не из
+`node_network_*`.
 
 ## 11. Правила приёмной стороны (для их агента)
 

@@ -232,7 +232,10 @@ blackbox-exporter, коллектор; приёмник, Grafana и прощик
   graceful SIGTERM 0.17 с). Textfile-кроны подняты 2026-12-13: GPU/контейнеры
   (`halogen_gpu_*`, `halogen_container_up`, от `halogen`) и датчики
   (`halogen_hwmon_temp_celsius`, `halogen_nvme_smart_*`) — последние решено
-  снимать root-кроном, а не флагами node-exporter (решение человека). Каталог
+  снимать root-кроном, а не флагами node-exporter (решение человека). Четвёртый
+  крон добавлен 2026-12-15: `scripts/mon-net-textfile.sh` → `halogen_net_*`
+  (трафик и линк `enp195s0`/`wg0`), потому что `node_network_*` у нас описывают
+  netns контейнера экспортёра, а не хост (вопрос 7.11). Каталог
   метрик — `docs/metrics-catalog.md` (база — снимок VM 2026-12-13c).
   Цена решения и разбор — `docs/admin-monitoring.md`.
 
@@ -555,7 +558,7 @@ blackbox-exporter, коллектор; приёмник, Grafana и прощик
 | 7.8 | исходящий маршрут у `mon-collector` и `mon-blackbox` (пробы идут на адрес хоста) | **закрыт 2026-12-13**: принято как четвёртое ограничение изоляции (§1.2); состав сети со шлюзом зафиксирован (чек-лист §B), `mon-node-exporter` в `internal`; сузить nft/роутером можно позже, необходимости нет |
 | 7.9 | Куда слать алерты (Alertmanager в каркасе нет) | **закрыт 2026-12-13**: доставки нет, правила видны в UI Prometheus и Grafana; возврат — когда появится то, о чём надо знать без просмотра |
 | 7.10 | На monitoring.dda.srv уже стоит свой стек (VictoriaMetrics, VictoriaLogs, Grafana :3000, blackbox) — переиспользовать или ставить наш Prometheus+Grafana | **закрыт 2026-12-13**: переиспользуем VM (`/api/v1/write`, 8428); наш приёмник удалён из репозитория, `MON_PUSH_URL` — на 8428 |
-| 7.11 | Панель «Сеть» на нашем дашборде: `wg0` и `enp195s0` в трафике не видны | **открыт с 2026-12-15, диагноз подтверждён живым запросом**: у `node_network_*` в VM только `eth0` и `lo` — это netns контейнера `mon-node-exporter`, и фильтруются оба источника (`/proc/net/dev` и `sysfs`) (разбор: ловушка про netns в `docs/metrics-catalog.md`). Остался выбор: четвёртый textfile-крон (рекомендовано) или снять панель |
+| 7.11 | Панель «Сеть» на нашем дашборде: `wg0` и `enp195s0` в трафике не видны | **закрыт 2026-12-15 (вариант «а»)**: у `node_network_*` в VM только `eth0` и `lo` — netns контейнера `mon-node-exporter`, причём фильтруются оба источника (`/proc/net/dev` и `sysfs`). Хостовый трафик и линк берёт четвёртый textfile-крон `scripts/mon-net-textfile.sh` (`halogen_net_*`); чинить netns означало бы `network_mode: host` — изоляция не позволяет |
 
 ## 8. Соглашения
 

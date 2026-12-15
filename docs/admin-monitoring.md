@@ -96,6 +96,7 @@ Pi, а `Internal` запрещает контейнерам лишь исход�
 | `scripts/mon-wg-textfile.sh` | halogen-хост, **root-крон** | WG-хендшейки в textfile-каталог node-exporter |
 | `scripts/mon-gpu-textfile.sh`, `scripts/mon-containers-textfile.sh` | halogen-хост, крон от `halogen` | загрузка GPU и VRAM из sysfs amdgpu; «стек жив» по 9 контейнерам |
 | `scripts/mon-sensors-textfile.sh` | halogen-хост, **root-крон** | температуры hwmon (CPU `k10temp`, GPU `amdgpu`, контроллер `nvme`) и SMART NVMe через smartctl — тем же textfile-путём, флаги node-exporter не трогая (решение человека 2026-12-13) |
+| `scripts/mon-net-textfile.sh` | halogen-хост, крон от `halogen` | хостовый трафик и линк `enp195s0`/`wg0` из sysfs: `node_network_*` у нас описывают netns контейнера экспортёра, а не хост (решение человека 2026-12-15) |
 | `monitoring/alerts.yml` | не смонтирован | правила; канон порогов, движок их не читает (п. 9) |
 
 Цели `make`: `mon-up`, `mon-down`, `mon-ps`, `mon-logs`, `mon-check`,
@@ -224,8 +225,10 @@ skopeo inspect --raw docker://docker.io/prom/prometheus:latest | sha256sum
    всему проекту (у `MON_COMPOSE` два файла) и перезапускает фазу 1 — проверено
    2026-12-13. Затем `make mon-check` и `make mon-receiver-check` (последний бьёт
    по VM из контейнера коллектора — по тому же маршруту, которым едут метрики);
-5. WG-хендшейки (опционально): создать каталог и root-крон — шапка
-   `scripts/mon-wg-textfile.sh`.
+5. кроны textfile (опционально): создать каталог и кроны — шапки
+   `scripts/mon-wg-textfile.sh` (root, WG-хендшейки) и
+   `scripts/mon-net-textfile.sh` (от `halogen`, хостовый трафик и линк:
+   `node_network_*` у нас про netns контейнера экспортёра, а не про хост).
 
 ### 6.1 Про сами машины (замеры 2026-12-13)
 

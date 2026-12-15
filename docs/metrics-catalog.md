@@ -203,8 +203,8 @@ VM на `monitoring.dda.srv` **одна на два стенда**: в той ж
 | `node_pressure_io_stalled_seconds_total` | counter | секунды | PSI: I/O без прогресса | `rate(node_pressure_io_stalled_seconds_total[5m])` |
 | `node_disk_read_bytes_total`, `node_disk_written_bytes_total` | counter | байты | активность диска prompt-кэша (`nvme0n1`) | `rate(node_disk_written_bytes_total[5m])` |
 | `node_disk_io_time_seconds_total` | counter | секунды | занятость диска | `rate(node_disk_io_time_seconds_total[5m])` |
-| `node_network_receive_bytes_total`, `node_network_transmit_bytes_total` | counter | байты | трафик; **фильтр по `device`** (`enp195s0`, `wg0`) | `rate(node_network_receive_bytes_total{device="wg0"}[5m])` |
-| `node_network_up`, `node_network_carrier` | gauge | 0/1 | линк — история 2026-11-13 (сервер стоял на Wi-Fi) читается здесь | `node_network_up{device="enp195s0"} == 0` |
+| `node_network_receive_bytes_total`, `node_network_transmit_bytes_total` | counter | байты | трафик, **но не хоста**: источник — `/proc/net/dev`, а он рендерится по netns читающего, то есть это netns самого `mon-node-exporter` (§10.13); `device` в снимке не снимался | `rate(node_network_receive_bytes_total{device="<ифace>"}[5m])` |
+| `node_network_up`, `node_network_carrier` | gauge | 0/1 | линк — история 2026-11-13 (сервер стоял на Wi-Fi) читается здесь; приходят из `sysfs`, там устройства хоста (§10.13) | `node_network_up{device="enp195s0"} == 0` |
 | `node_vmstat_pswpout` | counter | страниц | своп — при нашем бюджете его быть не должно | `rate(node_vmstat_pswpout[5m]) > 0` |
 | `node_vmstat_oom_kill` | counter | раз | OOM-убийства (halogen ставит `oom_score_adj 500` и уходит первым) | `increase(node_vmstat_oom_kill[1h]) > 0` |
 | `node_filefd_allocated`, `node_filefd_maximum` | gauge | дескрипторы | исчерпание fd на хосте | `node_filefd_allocated / node_filefd_maximum > 0.8` |
@@ -212,20 +212,34 @@ VM на `monitoring.dda.srv` **одна на два стенда**: в той ж
 | `node_uname_info` | gauge (info) | — | ядро/хост | `node_uname_info` |
 | `node_textfile_scrape_error` | gauge | 0/1 | textfile-файл не разобран; **свежесть не проверяет** (§10.9) | `node_textfile_scrape_error == 1` |
 
-### 5.3 textfile WG — `подтв. 2026-12-13`
+### 5.3 textfile WG — `подтв. 2026-12-13`, единицы исправлены 2026-12-15
 
 Скрипт `scripts/mon-wg-textfile.sh` (root-крон из `/etc/cron.d`) поднят
 2026-12-13, все три имени приехали в VM. Живой замер: `peers_total = 2`,
-`peers_stale = 1` — это **штатная картина** (один ноутбук выключен), и
-`oldest_handshake_seconds` показывает, насколько давно пир выходил на связь
-(замер: 7669 с ≈ 2,1 ч). Алерта по устареванию нет по решению человека от
-2026-12-13: «спит один» — норма, «спят все» — тоже.
+`peers_stale = 1` — это **штатная картина** (один ноутбук выключен). Алерта по
+устареванию нет по решению человека от 2026-12-13: «спит один» — норма, «спят
+все» — тоже.
+
+**Что исправлено 2026-12-15.** До этой правки скрипт писал в
+`oldest_handshake_seconds` сырой unixtime самого старого хендшейка, тогда как
+имя метрики, юнит панели («с») и её описание обещали возраст: на дашборде это
+**≈57 лет** — возраст эпохи Unix, а не хендшейка (заметил человек по панели).
+Прежняя запись этого раздела утверждала «замер: 7669 с ≈ 2,1 ч» — такого
+значения метрика не выдавала никогда, цифра взята не из метрики. Вторым
+дефектом шёл ноль: пир, который ни разу не здоровался (`timestamp = 0`),
+стягивал минимум к 0, и панель показывала идеальное здоровье при мёртвом пире;
+теперь у такого пира знак только в `peers_stale`. Панель правки не потребовала
+— правильной была метрика, а не запрос. Проверка без сервера:
+`/notes/tools/wg-metrics-selftest.sh` (PASS 19 · FAIL 0; на прежней версии
+скрипта ловит все три дефекта). Замороженное значение = крон умер:
+свежести textfile-файла коллектор не проверяет (§10.9), здесь это плоская
+линия на панели.
 
 | Метрика | Тип | Единицы | Что читать | Запрос | Правило |
 |---|---|---|---|---|---|
 | `halogen_wg_peers_stale` | gauge | пиров | пир без свежего хендшейка (порог `STALE_AFTER=180` с); алерта по ней **нет** по решению человека 2026-12-13: спящий ноутбук — норма, а «спят все» — тоже | `halogen_wg_peers_stale` | — |
 | `halogen_wg_peers_total` | gauge | пиров | пиров на интерфейсе (постановка t04 это имя не называла) | `halogen_wg_peers_total` | — |
-| `halogen_wg_oldest_handshake_seconds` | gauge | unixtime | самый старый хендшейк; 0 = пир ни разу не здоровался | `halogen_wg_oldest_handshake_seconds` | — |
+| `halogen_wg_oldest_handshake_seconds` | gauge | секунды (**возраст**, не unixtime — правка 2026-12-15) | насколько давно самый старый пир выходил на связь; 0 = ни у одного пира хендшейка не было | `halogen_wg_oldest_handshake_seconds` | — |
 
 ### 5.4 textfile GPU и контейнеры — `подтв. 2026-12-13`
 
@@ -480,6 +494,24 @@ PromQL как есть, кавычек не требуют; сквозь `remote
 `_bucket`/`_sum`/`_count` (§12). `histogram_quantile()` требует `_bucket`,
 запрос по базовому имени вернёт пустоту — а пустой график в панели выглядит
 исправным.
+
+**10.13. `node_network_*_bytes_total` — это netns читающего, а не хост.**
+Счётчики берутся из `/proc/net/dev`, а `/proc/net` — симлинк на `self/net`, и
+файл рендерится по пространству имён **того процесса, который читает**: тот же
+самый `/proc` из нового netns отдаёт другой список устройств (замер в песочнице
+2026-12-15: 11 устройств снаружи против 10 служебных внутри, хостовых — ноль).
+Откуда вывод, что источник именно `/proc/net/dev`: в снимке c есть
+`node_network_receive_nohandler_total`, а поля `rx_nohandler` в `sysfs` не
+бывает. `mon-node-exporter` живёт в сети `internal` и читает
+`/host/proc/net/dev` (том `/:/host:ro,rslave`), то есть **свой** netns:
+`eth0` контейнера плюс служебные `tunl0`/`gre0`/`sit0`. `enp195s0` и `wg0`
+оттуда появиться не могут в принципе — этим и объясняется «wg0 в сетях не
+мониторится». Панель «Сеть: приём и передача» показывает трафик контейнера
+node-exporter (в основном собственный скрейк), а не хоста.
+`node_network_up`/`carrier`/`info`/`mtu`/`speed` приходят из `sysfs`
+(`/host/sys/class/net`), который привязан к netns в момент монтирования, — там
+хостовые устройства и `wg0` тоже (на сервере не проверялось). Что делать с
+панелью — `/notes/questions.md` 7.11.
 
 ## 11. Правила приёмной стороны (для их агента)
 

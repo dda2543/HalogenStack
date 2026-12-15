@@ -4,6 +4,12 @@ COMPOSE ?= podman-compose
 # Pod проекта: podman-compose заводит pod на имя проекта, и в него попадают
 # контейнеры ВСЕХ трёх compose-файлов — фаза 1, waf и мониторинг вместе.
 POD     ?= pod_halogen-stack
+# Весь стек = все три файла ОДНИМ вызовом compose. Именно одним, а не цепочкой
+# `halogen-up; public-up; mon-up`: смена набора `-f` пересоздаёт фазу 1 целиком
+# (замер 2026-12-13, журнал s36 прогон 4 — остановлены и созданы заново все пять
+# контейнеров, включая движок), поэтому цепочка поднимала бы движок вслепую
+# трижды. Симметрия с `down`, который снимает весь pod.
+ALL_COMPOSE := -f compose.yaml -f compose.public.yaml -f compose.monitoring.yaml
 SECRETS_DIR ?= ./secrets
 KEYS      := $(SECRETS_DIR)/keys.acl
 WHITELIST := config/squid/whitelist.txt
@@ -34,13 +40,26 @@ GUARD_LAN_IP = if [ -n "$${LAN_IP+x}" ]; then test -n "$$LAN_IP" || { echo "LAN_
 # docs/admin-cache-disk.md.
 GUARD_CACHE_DIR = if [ -n "$${HALOGEN_CACHE_DIR_HOST+x}" ]; then test -n "$$HALOGEN_CACHE_DIR_HOST" || { echo "HALOGEN_CACHE_DIR_HOST передан пустым окружением — кэш уехал бы на корневой раздел"; exit 1; }; d="$$HALOGEN_CACHE_DIR_HOST"; else d=$$(grep -E '^[[:space:]]*(export[[:space:]]+)?HALOGEN_CACHE_DIR_HOST[[:space:]]*=' .env 2>/dev/null | tail -n 1 | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$$//; s/^"(.*)"$$/\1/'); if [ -z "$$d" ]; then echo "HALOGEN_CACHE_DIR_HOST не задан ни в окружении, ни в .env — кэш уехал бы на корневой раздел"; exit 1; fi; fi; p="$$d"; mountpoint -q "$$p" 2>/dev/null || p="$$(dirname "$$d")"; if ! mountpoint -q "$$p" 2>/dev/null; then echo "каталог кэша $$d не на примонтированном устройстве ($$p — не точка монтирования): поднимите диск, см. docs/admin-cache-disk.md"; exit 1; fi; r=$$(df -P / 2>/dev/null | awk 'NR==2 {print $$1}'); c=$$(df -P "$$p" 2>/dev/null | awk 'NR==2 {print $$1}'); if [ -z "$$r" ] || [ -z "$$c" ] || [ "$$r" = "$$c" ]; then echo "каталог кэша $$d лежит на том же устройстве, что и / ($${c:-неизвестно}) — нужен выделенный диск, иначе повторится сценарий 2026-10-28"; exit 1; fi
 
-.PHONY: init up down build logs ps cache-info key-add key-rotate key-rm key-list whitelist-add whitelist-rm whitelist-list
+# Порт 443 у waf публикуется как `${PUBLIC_BIND_IP:-0.0.0.0}:443:8443`, то есть
+# пустое значение = слушатель на ВСЕХ адресах хоста. Значение обязано быть
+# явным: адрес туннеля для предполёта, адрес WAN/VLAN-интерфейса при открытом
+# входе (docs/admin-waf-preflight.md, docs/admin-public.md). Тот же принцип,
+# что у GUARD_LAN_IP выше: страховка не может раскрыться молча.
+GUARD_PUBLIC_BIND_IP = if [ -n "$${PUBLIC_BIND_IP+x}" ]; then test -n "$$PUBLIC_BIND_IP" || { echo "PUBLIC_BIND_IP передан пустым окружением — 443 waf опубликовался бы на 0.0.0.0"; exit 1; }; else grep -qE '^[[:space:]]*(export[[:space:]]+)?PUBLIC_BIND_IP[[:space:]]*=[[:space:]]*[^[:space:]]' .env 2>/dev/null || { echo "PUBLIC_BIND_IP не задан ни в окружении, ни в .env — 443 waf опубликовался бы на 0.0.0.0; задайте аргументом (make up PUBLIC_BIND_IP=10.80.0.1) или в .env"; exit 1; }; fi
+
+.PHONY: init up halogen-up down build logs halogen-logs ps halogen-ps cache-info key-add key-rotate key-rm key-list whitelist-add whitelist-rm whitelist-list
 
 init: ## создать пустой secrets/keys.acl и .env из примеров
 	@test -f $(KEYS) || (install -m 600 secrets/keys.acl.example $(KEYS) && echo "создан $(KEYS) (пустой): добавьте ключи — make key-add NAME=...")
 	@test -f .env || (cp .env.example .env && echo "создан .env: заполните LAN_IP, каталоги, ключи")
 
-up: ## поднять стек (build + up -d)
+up: mon-render ## весь стек: фаза 1 + waf + коллектор (снимается так же целиком — `down`)
+	@$(GUARD_LAN_IP)
+	@$(GUARD_CACHE_DIR)
+	@$(GUARD_CERTS)
+	@$(GUARD_PUBLIC_BIND_IP)
+	$(COMPOSE) $(ALL_COMPOSE) up -d --build
+halogen-up: ## только фаза 1: LLM, web-ui, auth-provider, reverse-proxy, egress
 	@$(GUARD_LAN_IP)
 	@$(GUARD_CACHE_DIR)
 	$(COMPOSE) -f compose.yaml up -d --build
@@ -78,9 +97,13 @@ down: ## остановить стек (весь pod проекта: в нём �
 	@$(CLEAN_POD)
 build: ## собрать образы
 	$(COMPOSE) -f compose.yaml build
-logs: ## логи всех сервисов
+logs: ## логи всего стека (все три файла; фаза 1 — `halogen-logs`)
+	$(COMPOSE) $(ALL_COMPOSE) logs -f --tail=100
+ps: ## статус контейнеров всего стека (фаза 1 — `halogen-ps`)
+	$(COMPOSE) $(ALL_COMPOSE) ps
+halogen-logs: ## логи только фазы 1
 	$(COMPOSE) -f compose.yaml logs -f --tail=100
-ps: ## статус контейнеров
+halogen-ps: ## статус контейнеров только фазы 1
 	$(COMPOSE) -f compose.yaml ps
 
 # Переменная d остаётся заданной в этом же шелле: рецепт — одна команда.
@@ -649,6 +672,8 @@ mon-receiver-check: ## жив ли приёмник (VictoriaMetrics) и вид�
 help: ## этот список
 	@echo 'Цели ниже выполняются НА СЕРВЕРЕ-ХОСТЕ (podman + podman-compose), не в песочнице агента.'
 	@echo 'LAN_IP и HALOGEN_CACHE_DIR_HOST берутся из .env; без них up/public-up падают намеренно.'
+	@echo 'up = весь стек (фаза 1 + waf + коллектор), и он же требует сертификаты и'
+	@echo 'PUBLIC_BIND_IP; фаза 1 отдельно — halogen-up, статус — ps / halogen-ps.'
 	@echo 'mon-*: MON_PUSH_URL обязателен; приёмник (VictoriaMetrics на monitoring.dda.srv)'
 	@echo 'нами не поднимается — только mon-receiver-check из контейнера коллектора.'
 	@echo 'model-*: ONLY=<файл> — один файл, HASH=1 — считать sha256 у всех, NO_NET=1 — без'

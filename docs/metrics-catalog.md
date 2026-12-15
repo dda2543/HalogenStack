@@ -201,7 +201,7 @@ VM на `monitoring.dda.srv` **одна на два стенда**: в той ж
 | `node_pressure_cpu_waiting_seconds_total` | counter | секунды | PSI: ожидание CPU | `rate(node_pressure_cpu_waiting_seconds_total[5m])` |
 | `node_pressure_memory_waiting_seconds_total` | counter | секунды | PSI: ожидание памяти | `rate(node_pressure_memory_waiting_seconds_total[5m])` |
 | `node_pressure_io_stalled_seconds_total` | counter | секунды | PSI: I/O без прогресса | `rate(node_pressure_io_stalled_seconds_total[5m])` |
-| `node_disk_read_bytes_total`, `node_disk_written_bytes_total` | counter | байты | активность дисков хоста (`/proc/diskstats` не netns — здесь всё честно); **имени устройства не верят**: 2026-12-15 `/srv/halogen-cache` сидит на `/dev/nvme1n1p1`, прирост записей 6.4 MB/s против 0.14 на системном | `rate(node_disk_written_bytes_total{device="<тот, что под mountpoint>"}[5m])` |
+| `node_disk_read_bytes_total`, `node_disk_written_bytes_total` | counter | байты | активность дисков хоста (`/proc/diskstats` не netns — здесь всё честно); **имени устройства не верят**: `nvmeXn1` переставляются между загрузками (раздел «Диск» в `docs/admin-cache-disk.md`), 2026-12-15 кэш сидит на `nvme1n1` — 32.0 MB/s записей против 0.13 на системном и на `dm-0` | `rate(node_disk_written_bytes_total{device="<тот, что под mountpoint>"}[5m])` |
 | `node_disk_io_time_seconds_total` | counter | секунды | занятость диска | `rate(node_disk_io_time_seconds_total[5m])` |
 | `node_network_receive_bytes_total`, `node_network_transmit_bytes_total` | counter | байты | трафик, **но не хоста**: netns самого `mon-node-exporter`, в VM только `eth0` и `lo` (замер 2026-12-15), `enp195s0` и `wg0` не приезжают (§10.13) | для хоста непригодны |
 | `node_network_up`, `node_network_carrier` | gauge | 0/1 | то же: netns контейнера, `enp195s0`/`wlp194s0` в VM нет, поэтому историю 2026-11-13 про Wi-Fi здесь читать нельзя — только по `scripts/diag-stall.sh` и логам хоста (§10.13) | для хоста непригодны |
@@ -286,12 +286,17 @@ sensor="Tctl"` = 66 — процессор; `chip="amdgpu", sensor="edge"` = 66 
 37.9, `Sensor2` = 43.9); `chip="eno1"` — PHY и MAC проводного порта (по 55);
 `chip="mt7925_phy0"` — Wi-Fi карта (45); `chip="acpitz", sensor="temp1"` = 20 —
 **та самая заглушка, в панели её быть не должно**. SMART-блока два контроллера:
-`disk="nvme0"` и `disk="nvme1"` — **какой из них prompt-кэш, под вопросом**:
-2026-12-15 раздел `/srv/halogen-cache` приезжает с `/dev/nvme1n1p1`, а не с
-`nvme0n1`, как записано в `CLAUDE.md`; сверять не по имени, а по
-`node_filesystem_*{mountpoint="/srv/halogen-cache"}` → `device`. На момент замера
-`percentage_used` = 1 и 0, `available_spare_percent` = 100 у обоих,
-`media_errors_total` = 0.
+`disk="nvme0"` и `disk="nvme1"` — имена контроллеров, и **они переставляются
+вместе с именами дисков**: имена `nvmeXn1` на этом хосте между загрузками не
+стабильны (раздел «Диск» в `docs/admin-cache-disk.md`: диск prompt-кэша
+Samsung SSD 9100 PRO 1TB 2026-11-12 был `nvme0n1`, а 2026-12-15 — `nvme1n1`;
+системный — TWSC TSC3AN1T0-F6Q10S). На 2026-12-15 кэш стоит за `disk="nvme1"`:
+`node_filesystem_*{mountpoint="/srv/halogen-cache"}` → `device=/dev/nvme1n1p1`
+(983 349 346 304 Б), а `dm-0` бит в бит совпадает с `nvme0n1` по записям —
+то есть LVM-корень на системном. Привязку `disk=` к железу всё равно сверять не
+по имени, а по `mountpoint` (или `smartctl -i /dev/nvmeX`). На момент замера
+`percentage_used` = 1 у системного и 0 у кэш-диска,
+`available_spare_percent` = 100 у обоих, `media_errors_total` = 0.
 
 | Метрика | Тип | Единицы | Что читать | Запрос | Правило |
 |---|---|---|---|---|---|
@@ -301,7 +306,9 @@ sensor="Tctl"` = 66 — процессор; `chip="amdgpu", sensor="edge"` = 66 
 | `halogen_nvme_smart_media_errors_total{disk}` | counter | ошибок | ошибки носителя: ненулевой прирост — уже повод | `increase(halogen_nvme_smart_media_errors_total[1h]) > 0` | — |
 
 Правил по этим метрикам сознательно нет: деградация SSD — масштаб месяцев, а для
-температур штатный диапазон этой машины ещё не измерен. Значение `disk` — имя
+температур штатный диапазон этой машины ещё не измерен. Крон сверен с хостовым
+`sensors` 2026-12-15 на простое: `amdgpu edge` = +35.0 °C на хосте против 36 в
+VM (минута между чтениями) — то есть текстайл-крон не отстаёт и не врёт. Значение `disk` — имя
 контроллера (`nvme0`). Если `smartctl` на хосте не установлен, SMART-блок не
 публикуется вовсе (видно как `absent()`), температуры при этом остаются.
 

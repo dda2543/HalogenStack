@@ -33,10 +33,10 @@
 
 | | |
 |---|---|
-| Устройство | `nvme0n1` (не путать с `nvme1n1` — там `/boot` и LVM с `/`) |
+| Устройство | **имя `nvmeXn1` непостоянно.** 2026-11-12 (первая разметка) этот диск был `nvme0n1`, 2026-12-15 он же — `nvme1n1` (замер `lsblk` и `nvme list`). Устройство определяется по модели/серийнику этой таблицы или по UUID ФС — и никогда по имени. Системный диск — TWSC TSC3AN1T0-F6Q10S, на нём `/boot/efi`, `/boot` и LVM с `/` |
 | Модель / серийный | Samsung SSD 9100 PRO 1TB / S7YDNS0L608786N |
 | Ёмкость | 931.5 GB ≈ 868 GiB |
-| Разметка | GPT, одна партиция `nvme0n1p1`, ext4, метка `halogen-cache`, `-m 0` |
+| Разметка | GPT, одна партиция на весь диск (`<диск>p1`, 2026-12-15 — `nvme1n1p1`), ext4, метка `halogen-cache`, `-m 0` |
 | UUID ФС | `2b433842-6026-4778-b7f2-8e898f6940ee` |
 | Точка монтирования | `/srv/halogen-cache` |
 | Каталог кэша | `/srv/halogen-cache/prompt-cache` (он же `HALOGEN_CACHE_DIR_HOST`) |
@@ -67,23 +67,34 @@
 
 ## 4. Разметка с нуля (чистая установка или перенос)
 
+Имя устройства берём **по модели**, а не по `nvmeXn1`: имена переставляются
+между загрузками (§2), и литерал `nvme0n1` из первой разметки 2026-11-12 в
+2026-12-15 указывает на системный диск — `wipefs`/`parted`/`mkfs` по нему
+уничтожат систему.
+
 ```bash
+# 00. найти диск по модели и ОБЯЗАТЕЛЬНО прочитать, что нашлось
+# (разделитель колонок у lsblk — пробелы, не двоеточие: $1 = имя)
+DEV=$(lsblk -dn -o NAME,MODEL | awk '/Samsung SSD 9100 PRO/ {print $1}')
+[ -n "$DEV" ] || { echo 'диск Samsung SSD 9100 PRO не найден — стоп'; exit 1; }
+echo "DEV=$DEV"; lsblk -o NAME,SIZE,MODEL,SERIAL,MOUNTPOINTS "/dev/$DEV"
+
 # 0. убедиться, что это тот диск и он пуст (wipefs -n — dry-run, должен молчать)
-lsblk -o NAME,SIZE,MODEL,SERIAL,FSTYPE,MOUNTPOINTS /dev/nvme0n1
-sudo wipefs -n /dev/nvme0n1
+lsblk -o NAME,SIZE,MODEL,SERIAL,FSTYPE,MOUNTPOINTS "/dev/$DEV"
+sudo wipefs -n "/dev/$DEV"
 
 # 1. партиция
-sudo parted --script /dev/nvme0n1 mklabel gpt mkpart halogen-cache 1MiB 100%
+sudo parted --script "/dev/$DEV" mklabel gpt mkpart halogen-cache 1MiB 100%
 
 # 2. ФС: -m 0 — не резервировать 5% под root (на 931G это ~43 GiB мёртвого места)
-sudo mkfs.ext4 -L halogen-cache -m 0 /dev/nvme0n1p1
+sudo mkfs.ext4 -L halogen-cache -m 0 "/dev/${DEV}p1"
 
 # 3. точка монтирования (root-owned — см. §3)
 sudo install -d -m 755 -o root -g root /srv/halogen-cache
 
 # 4. fstab — ОДНОЙ строкой, с настоящим UUID (плейсхолдер в файл не копировать!)
-sudo blkid -s UUID -o value /dev/nvme0n1p1
-echo "UUID=$(sudo blkid -s UUID -o value /dev/nvme0n1p1) /srv/halogen-cache ext4 defaults,nofail,noatime,x-systemd.mount-timeout=30 0 2" | sudo tee -a /etc/fstab
+sudo blkid -s UUID -o value "/dev/${DEV}p1"
+echo "UUID=$(sudo blkid -s UUID -o value "/dev/${DEV}p1") /srv/halogen-cache ext4 defaults,nofail,noatime,x-systemd.mount-timeout=30 0 2" | sudo tee -a /etc/fstab
 grep -n halogen-cache /etc/fstab        # ровно одна строка
 
 # 5. смонтировать и проверить

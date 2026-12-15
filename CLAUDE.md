@@ -117,10 +117,11 @@ blackbox-exporter, коллектор; приёмник, Grafana и прощик
 - Prompt-кэш halogen — **дисковый слой включён на выделенном диске** (решение
   человека от 2026-11-12, отменяет RAM-only 2026-10-28): `HALOGEN_CACHE_DIR:
   /cache`, `HALOGEN_CACHE_DISK_GIB: "640"`, `HALOGEN_CACHE_PRUNE_OLD: "1"`, том
-  `${HALOGEN_CACHE_DIR_HOST}:/cache:z`, `stop_grace_period: 60s`. Диск — `nvme0n1`
-  (Samsung SSD 9100 PRO 1TB, 931.5G), GPT + одна ext4-партиция, точка
-  `/srv/halogen-cache`, каталог `/srv/halogen-cache/prompt-cache` (владелец
-  `halogen`, 0700). Прежняя причина отказа (конец места на `/`: 42 GiB за 14 минут
+  `${HALOGEN_CACHE_DIR_HOST}:/cache:z`, `stop_grace_period: 60s`. Диск — Samsung
+  SSD 9100 PRO 1TB (931.5G), **имя `nvmeXn1` между загрузками непостоянно**:
+  2026-11-12 он был `nvme0n1`, 2026-12-15 он же — `nvme1n1`, устройство ищут по
+  модели или UUID ФС, GPT + одна ext4-партиция, точка `/srv/halogen-cache`,
+  каталог `/srv/halogen-cache/prompt-cache` (владелец `halogen`, 0700). Прежняя причина отказа (конец места на `/`: 42 GiB за 14 минут
   при 33 GiB свободных) снята самим фактом отдельного диска; `HALOGEN_FORK: "0"` не
   менялся. Лимит 640 при ~868 GiB ёмкости — заметно меньше места, иначе LRU не
   включается никогда; `PRUNE_OLD=1` — потому что лимит ограничивает только поддерево

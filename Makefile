@@ -47,7 +47,7 @@ GUARD_CACHE_DIR = if [ -n "$${HALOGEN_CACHE_DIR_HOST+x}" ]; then test -n "$$HALO
 # что у GUARD_LAN_IP выше: страховка не может раскрыться молча.
 GUARD_PUBLIC_BIND_IP = if [ -n "$${PUBLIC_BIND_IP+x}" ]; then test -n "$$PUBLIC_BIND_IP" || { echo "PUBLIC_BIND_IP передан пустым окружением — 443 waf опубликовался бы на 0.0.0.0"; exit 1; }; else grep -qE '^[[:space:]]*(export[[:space:]]+)?PUBLIC_BIND_IP[[:space:]]*=[[:space:]]*[^[:space:]]' .env 2>/dev/null || { echo "PUBLIC_BIND_IP не задан ни в окружении, ни в .env — 443 waf опубликовался бы на 0.0.0.0; задайте аргументом (make up PUBLIC_BIND_IP=10.80.0.1) или в .env"; exit 1; }; fi
 
-.PHONY: init up halogen-up down build logs halogen-logs ps halogen-ps cache-info key-add key-rotate key-rm key-list whitelist-add whitelist-rm whitelist-list
+.PHONY: init up halogen-up halogen-down down build logs halogen-logs ps halogen-ps cache-info key-add key-rotate key-rm key-list whitelist-add whitelist-rm whitelist-list
 
 init: ## создать пустой secrets/keys.acl и .env из примеров
 	@test -f $(KEYS) || (install -m 600 secrets/keys.acl.example $(KEYS) && echo "создан $(KEYS) (пустой): добавьте ключи — make key-add NAME=...")
@@ -93,6 +93,18 @@ CLEAN_POD = if $(PODMAN) pod exists $(POD) 2>/dev/null; then \
     fi
 
 down: ## остановить стек (весь pod проекта: в нём и waf, и мониторинг)
+	-$(COMPOSE) -f compose.yaml down
+	@$(CLEAN_POD)
+
+# Выборочно снять фазу 1 можно только когда в pod'е больше ничего нет: waf и
+# контейнеры коллектора привязаны к ней через depends_on, а в podman это
+# транзитивное `--requires` — удаление требуемого контейнера не проходит
+# («has dependent containers», прогон 2026-12-15 на 9 контейнерах). Поэтому при
+# полном стеке guard отказывает, и единственный честный путь — `make down`.
+GUARD_ONLY_PHASE1 = extra=$$($(PODMAN) ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^halogen-(waf|mon-)' | tr '\n' ' '); if [ -n "$$extra" ]; then echo "в pod'е есть $$extra — они привязаны к фазе 1 через depends_on, снять фазу 1 выборочно нельзя: make down"; exit 1; fi
+
+halogen-down: ## снять только фазу 1 (парная к halogen-up); при полном стеке — make down
+	@$(GUARD_ONLY_PHASE1)
 	-$(COMPOSE) -f compose.yaml down
 	@$(CLEAN_POD)
 build: ## собрать образы
@@ -454,13 +466,14 @@ public-up: ## фаза 1 + waf-firewall (публичный вход)
 	@$(GUARD_LAN_IP)
 	@$(GUARD_CACHE_DIR)
 	@$(GUARD_CERTS)
+	@$(GUARD_PUBLIC_BIND_IP)
 	$(COMPOSE) $(PUBLIC_COMPOSE) up -d --build
 
 public-down: ## снять всё вместе с фазой 2 (остатки — принудительно по pod'у, см. `down`)
 	-$(COMPOSE) $(PUBLIC_COMPOSE) down
 	@$(CLEAN_POD)
 
-public-ps: ## статус контейнеров вместе с фазой 2 (`ps` показывает только фазу 1)
+public-ps: ## статус фазы 1 + waf без контейнеров мониторинга (`ps` показывает весь стек)
 	$(COMPOSE) $(PUBLIC_COMPOSE) ps
 
 public-logs: ## логи waf-firewall

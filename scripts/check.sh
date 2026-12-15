@@ -348,7 +348,7 @@ sec_A() {
   alllog=$($PODMAN logs 2>&1 halogen-flash-server)
   log=$(printf '%s\n' "$alllog" | head -n 200)
   if printf '%s' "$log" | grep -q 'warm start'; then
-    pass "warm start 0.18.23 в логе: $(printf '%s' "$log" | grep -m1 'warm start' | cut -c1-90)"
+    pass "warm start в логе (строка ожидается с 0.18.23): $(printf '%s' "$log" | grep -m1 'warm start' | cut -c1-90)"
   else
     skip "строки 'warm start' в начале лога нет (если контейнер пересоздавали с ротацией логов — смотреть полный лог)"
   fi

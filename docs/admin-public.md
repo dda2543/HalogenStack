@@ -53,6 +53,9 @@ make public-up          # фаза 1 + waf-firewall
 `make public-up` не поднимет waf без читаемого сертификата — `GUARD_CERTS` в
 `Makefile` падает с внятным сообщением (боевой путь — `make cert`, предполётный
 без WAN — `make waf-cert-selfsigned`, см. `docs/admin-waf-preflight.md`).
+Тот же `Makefile` с 2026-12-15 требует и явный `PUBLIC_BIND_IP`
+(`GUARD_PUBLIC_BIND_IP`, раньше стоял только в `up`): без него 443 опубликовался
+бы на `0.0.0.0` молча.
 
 `make cert` вызывает certbot с `--deploy-hook`, который копирует
 `fullchain.pem`/`privkey.pem` в `CERTS_DIR` и назначает их владельцем

@@ -203,8 +203,8 @@ VM на `monitoring.dda.srv` **одна на два стенда**: в той ж
 | `node_pressure_io_stalled_seconds_total` | counter | секунды | PSI: I/O без прогресса | `rate(node_pressure_io_stalled_seconds_total[5m])` |
 | `node_disk_read_bytes_total`, `node_disk_written_bytes_total` | counter | байты | активность диска prompt-кэша (`nvme0n1`) | `rate(node_disk_written_bytes_total[5m])` |
 | `node_disk_io_time_seconds_total` | counter | секунды | занятость диска | `rate(node_disk_io_time_seconds_total[5m])` |
-| `node_network_receive_bytes_total`, `node_network_transmit_bytes_total` | counter | байты | трафик, **но не хоста**: источник — `/proc/net/dev`, а он рендерится по netns читающего, то есть это netns самого `mon-node-exporter` (§10.13); `device` в снимке не снимался | `rate(node_network_receive_bytes_total{device="<ифace>"}[5m])` |
-| `node_network_up`, `node_network_carrier` | gauge | 0/1 | линк — история 2026-11-13 (сервер стоял на Wi-Fi) читается здесь; приходят из `sysfs`, там устройства хоста (§10.13) | `node_network_up{device="enp195s0"} == 0` |
+| `node_network_receive_bytes_total`, `node_network_transmit_bytes_total` | counter | байты | трафик, **но не хоста**: netns самого `mon-node-exporter`, в VM только `eth0` и `lo` (замер 2026-12-15), `enp195s0` и `wg0` не приезжают (§10.13) | для хоста непригодны |
+| `node_network_up`, `node_network_carrier` | gauge | 0/1 | то же: netns контейнера, `enp195s0`/`wlp194s0` в VM нет, поэтому историю 2026-11-13 про Wi-Fi здесь читать нельзя — только по `scripts/diag-stall.sh` и логам хоста (§10.13) | для хоста непригодны |
 | `node_vmstat_pswpout` | counter | страниц | своп — при нашем бюджете его быть не должно | `rate(node_vmstat_pswpout[5m]) > 0` |
 | `node_vmstat_oom_kill` | counter | раз | OOM-убийства (halogen ставит `oom_score_adj 500` и уходит первым) | `increase(node_vmstat_oom_kill[1h]) > 0` |
 | `node_filefd_allocated`, `node_filefd_maximum` | gauge | дескрипторы | исчерпание fd на хосте | `node_filefd_allocated / node_filefd_maximum > 0.8` |
@@ -233,7 +233,10 @@ VM на `monitoring.dda.srv` **одна на два стенда**: в той ж
 `/notes/tools/wg-metrics-selftest.sh` (PASS 19 · FAIL 0; на прежней версии
 скрипта ловит все три дефекта). Замороженное значение = крон умер:
 свежести textfile-файла коллектор не проверяет (§10.9), здесь это плоская
-линия на панели.
+линия на панели. **Правка поднята на сервере в тот же день и подтверждена
+живым запросом:** до ≈21:08 UTC в VM лежал `1 797 368 795` (те самые 57 лет),
+после — `71` при `peers_stale = 0`. Ступенька в истории остаётся навсегда, и
+это ожидаемый след, а не новый баг.
 
 | Метрика | Тип | Единицы | Что читать | Запрос | Правило |
 |---|---|---|---|---|---|
@@ -495,23 +498,25 @@ PromQL как есть, кавычек не требуют; сквозь `remote
 запрос по базовому имени вернёт пустоту — а пустой график в панели выглядит
 исправным.
 
-**10.13. `node_network_*_bytes_total` — это netns читающего, а не хост.**
-Счётчики берутся из `/proc/net/dev`, а `/proc/net` — симлинк на `self/net`, и
-файл рендерится по пространству имён **того процесса, который читает**: тот же
-самый `/proc` из нового netns отдаёт другой список устройств (замер в песочнице
-2026-12-15: 11 устройств снаружи против 10 служебных внутри, хостовых — ноль).
-Откуда вывод, что источник именно `/proc/net/dev`: в снимке c есть
-`node_network_receive_nohandler_total`, а поля `rx_nohandler` в `sysfs` не
-бывает. `mon-node-exporter` живёт в сети `internal` и читает
-`/host/proc/net/dev` (том `/:/host:ro,rslave`), то есть **свой** netns:
-`eth0` контейнера плюс служебные `tunl0`/`gre0`/`sit0`. `enp195s0` и `wg0`
-оттуда появиться не могут в принципе — этим и объясняется «wg0 в сетях не
-мониторится». Панель «Сеть: приём и передача» показывает трафик контейнера
-node-exporter (в основном собственный скрейк), а не хоста.
-`node_network_up`/`carrier`/`info`/`mtu`/`speed` приходят из `sysfs`
-(`/host/sys/class/net`), который привязан к netns в момент монтирования, — там
-хостовые устройства и `wg0` тоже (на сервере не проверялось). Что делать с
-панелью — `/notes/questions.md` 7.11.
+**10.13. Весь сетевой раздел node-exporter — netns контейнера, а не хост.**
+Проверено живым запросом к VM 2026-12-15: у `node_network_*` у нас **ровно два
+устройства — `eth0` и `lo`**, и одинаково в обоих семействах: и счётчики из
+`/proc/net/dev` (`receive_bytes_total`), и данные из `sysfs` (`up`, `carrier`,
+`mtu_bytes`). Хост в ту же минуту показывал шесть устройств, `enp195s0` с
+4 055 441 246 байт на приёме и `wg0` с 2 547 511 920, а у экспортёра
+`eth0` = 5 081 380 — это собственный скрейк. Механизм: `/proc/net` — симлинк на
+`self/net`, и файл рендерится по пространству имён **того процесса, который
+читает** (замер в песочнице 2026-12-15: тот же примонтированный `/proc` из
+нового netns отдаёт другой список устройств). `sysfs` фильтруется так же —
+наивная надежда «счётчики из `/proc`, зато `up`/`carrier` из `sysfs`, а значит
+там хост» не подтвердилась. `mon-node-exporter` живёт в сети `internal`, и
+`/host/proc/net/dev`, и `/host/sys/class/net` отдают его собственный netns.
+Следствия: панель «Сеть: приём и передача» показывает трафик контейнера
+(главным образом свой скрейк); «Линк: up и carrier» — тоже не хост, и историю
+2026-11-13 про Wi-Fi она не показывает (`wlp194s0` там нет); `node_netstat_*` и
+`node_sockstat_*` — про контейнер (`Tcp_CurrEstab = 1`, `sockstat_TCP_inuse = 0`
+при живом стеке). Ни одна из этих метрик не годится для выводов о хосте. Что
+делать с панелью — `/notes/questions.md` 7.11.
 
 ## 11. Правила приёмной стороны (для их агента)
 

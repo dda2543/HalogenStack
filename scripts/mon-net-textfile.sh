@@ -16,11 +16,12 @@
 # `mon-containers-textfile.sh`, а не из `/etc/cron.d` root'ом.
 #
 #   sudo install -d -o halogen -g halogen -m 0755 <репозиторий>/monitoring/textfile
-#   printf '*/5 * * * * halogen /bin/bash /путь/к/репозиторию/scripts/mon-net-textfile.sh\n' \
+#   printf '* * * * * halogen /bin/bash /путь/к/репозиторию/scripts/mon-net-textfile.sh\n' \
 #     | sudo tee /etc/cron.d/halogen-net-metrics
 #
-# Интервал — раз в минуту не нужен: счётчики считаются `rate()` по окну 5м+,
-# как и у крона датчиков.
+# Интервал — раз в минуту, а не `*/5`, как у крона датчиков: здесь счётчики, и
+# при обновлении раз в 5 минут `rate(...[5m])` превращается в пилу (значение
+# стоит неизменным, потом прыгает). Четыре чтения sysfs в минуту ничего стоят.
 #
 # Список интерфейсов: аргументом или `NET_IFACES` (по умолчанию `enp195s0 wg0` —
 # uplink VLAN 20 и туннель агентов). `wlp194s0` не включён: Wi-Fi выключен

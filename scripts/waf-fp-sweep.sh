@@ -20,11 +20,19 @@
 #   bash scripts/waf-fp-sweep.sh --big            # + проверка порога тела
 #   bash scripts/waf-fp-sweep.sh --show           # печатать msg правил
 #
-# Как читать вывод:
-#   OK      — правил нет, под `On` запрос пройдёт
-#   BLOCKS  — есть 949110: под `On` этот запрос отклоняется
-#   LOW     — правила есть, но порога не набрано (под `On` пройдёт)
-#   rules   — id правил, «id×сколько раз»
+# Как читать вывод — две независимые колонки, путать их нельзя:
+#   CODE  — фактический ответ. Вердикт «отклонено» только здесь:
+#             403 — отрубила Coraza
+#             413 — порог тела (`SecRequestBodyLimit`), правил в логе при этом нет
+#             401/200 — сквозь waf прошло, отвечает приложение
+#   MARK  — вердикт по ПРАВИЛАМ. Нужен там, где отклонений ещё нет (DetectionOnly
+#           или путь чата):
+#     OK     — правил нет
+#     LOW    — правила есть, порога аномалий не набрано
+#     BLOCKS — набрано `949110`: под `On` и вне пути чата такой запрос отклонят
+#   RULES — id правил, «id×сколько раз»
+# Под `On` MARK и CODE обязаны сойтись — кроме пути чата (см. ниже), там расхождение
+# и есть признак, что переключатель на месте.
 # `chat-plain` — это уровень шума: что висит на нём, то висит на всех строках
 # (например, служебные warn Coraza про `key not found in collection`). Тревога на
 # нём одна — `949110`: значит окно слепка дотянулось до предыдущей пробы
@@ -183,13 +191,15 @@ rule_ids() { grep -a -oE '\[id \\"[0-9]+\\"' | grep -oE '[0-9]+' | sort -n | uni
 rule_msgs() { grep -a 'Coraza: Warning' \
              | sed -E 's/.*\[id \\"([0-9]+)\\".*\[msg \\"([^\\]*).*/\1 \2/' | sort -u; }
 
+ENGINE=$(grep -m1 -E '^[[:space:]]*SecRuleEngine' config/caddy/Caddyfile.waf 2>/dev/null | awk '{print $2}')
+
 printf 'waf %s:443 (Host: %s), контейнер %s\n' "$TARGET" "$HOST" "$CONTAINER"
-printf 'SecRuleEngine в файле: %s — запущенный контейнер может отличаться, сверяй по логу\n\n' \
-  "$(grep -m1 -E '^[[:space:]]*SecRuleEngine' config/caddy/Caddyfile.waf 2>/dev/null | awk '{print $2}')"
+printf 'SecRuleEngine в файле: %s — запущенный контейнер может отличаться,\n' "${ENGINE:-не прочитан}"
+printf 'ниже это сверяется по поведению (есть ли хоть один 403)\n\n'
 printf '%-22s %-6s %-7s %s\n' SCENARIO CODE MARK RULES
 printf '%s\n' '------------------------------------------------------------------'
 
-BLOCKED=0
+DETECTED=0; REJECTED=0; LIMITED=0; PASSED=0
 for rec in "${SCENARIOS[@]}"; do
   IFS='|' read -r name kind path body fname extra <<< "$rec"
   if [ -n "$ONLY" ] && [[ "$name" != *"$ONLY"* ]]; then continue; fi
@@ -204,9 +214,17 @@ for rec in "${SCENARIOS[@]}"; do
   ids=$(printf '%s' "$out" | rule_ids | sed 's/ $//')
 
   if [ "$name" = control-script ] && [ -z "$ids" ]; then mark=STOP
-  elif printf '%s' "$ids" | grep -q '\b949110\b'; then mark=BLOCKS; BLOCKED=$((BLOCKED+1))
+  elif printf '%s' "$ids" | grep -q '\b949110\b'; then mark=BLOCKS; DETECTED=$((DETECTED+1))
   elif [ -z "$ids" ]; then mark=OK
   else mark=LOW; fi
+
+  # Раздельный учёт: «набрало порог» — по правилам, «отклонено» — по факту.
+  # Под `DetectionOnly` и на пути чата эти числа обязаны расходиться.
+  case "$code" in
+    403) REJECTED=$((REJECTED+1)) ;;
+    413) LIMITED=$((LIMITED+1)) ;;
+    *)   PASSED=$((PASSED+1)) ;;
+  esac
 
   printf '%-22s %-6s %-7s %s\n' "$name" "$code" "$mark" "$ids"
   if [ "$SHOW" = 1 ] && [ -n "$ids" ]; then
@@ -224,5 +242,24 @@ for rec in "${SCENARIOS[@]}"; do
   fi
 done
 
-printf '\nИТОГ: сценариев с 949110 (под `On` были бы отклонены): %s\n' "$BLOCKED"
+printf '\nИТОГ по факту (колонка CODE, считаны все сценарии, включая контроль):\n'
+printf '  отклонено Coraza (403)   %s\n' "$REJECTED"
+printf '  порог тела (413)         %s\n' "$LIMITED"
+printf '  прошло сквозь waf        %s\n' "$PASSED"
+printf 'ИТОГ по правилам (колонка MARK):\n'
+printf '  набрали порог 949110     %s\n' "$DETECTED"
+
+if [ "$REJECTED" -gt 0 ]; then
+  printf '\nЕсть 403 → в запущенном контейнере SecRuleEngine On, подтверждено\n'
+  printf 'поведением, а не файлом.\n'
+elif [ "${ENGINE:-}" = On ]; then
+  printf '\nВНИМАНИЕ: в файле SecRuleEngine On, но ни одного 403. Либо контейнер не\n'
+  printf 'перезапущен после правки (podman restart halogen-waf), либо отклонение\n'
+  printf 'происходит не средствами Coraza.\n'
+fi
+
+printf '\n«По правилам» больше, чем «по факту», — это норма, когда часть пути выведена\n'
+printf 'из блокировки: на /api/chat/* и /api/v1/chats/* стоит ctl:ruleEngine=\n'
+printf 'DetectionOnly (вопрос 7.7), чат набирает 949110 и проходит. Вердикт\n'
+printf '«отклонено» даёт только колонка CODE.\n'
 exit 0

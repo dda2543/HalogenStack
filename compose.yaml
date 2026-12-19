@@ -202,6 +202,14 @@ services:
       # (/docs/open-webui/backend/open_webui/env.py:1225). Цена: RAG-встраивания в
       # MVP не работают; для RAG монтировать кэш HF отдельным томом (roadmap).
       OFFLINE_MODE: "true"
+      # CORS сужен 2026-12-19 перед открытием публичного входа (roadmap §9):
+      # дефолт образа — `*`, и при allow_credentials=True (main.py) движок сам
+      # предупреждает об этом при каждом старте; upstream для продакшена
+      # рекомендует один хост. Разделитель списка — `;`, схема и хост
+      # обязательны, иначе валидатор рвёт старт (config.py, validate_cors_origin).
+      # Same-origin не задевает: фронтенд и API отдаются с одного адреса, и
+      # LAN-путь на 8731 для браузера тоже same-origin.
+      CORS_ALLOW_ORIGIN: "https://ai.dda2543.ru"
       # Весь исходящий трафик — только через egress-proxy (whitelist+GET).
       HTTP_PROXY: http://egress-proxy:3128
       HTTPS_PROXY: http://egress-proxy:3128
@@ -218,8 +226,15 @@ services:
     restart: unless-stopped
     # SIGTERM для squid — «завершиться аккуратно»: squid ждёт shutdown_lifetime
     # (по умолчанию 30 с) и в podman-таймаут 10 с не попадает, каждый рестарт
-    # заканчивался SIGKILL (проверено 2026-12-10). SIGINT для squid = немедленное
-    # завершение, активные соединения обрываются — для прокси с одним клиентом приемлемо.
+    # заканчивался SIGKILL (проверено 2026-12-10).
+    # SIGINT задан был как «немедленное завершение» — измерение 2026-12-19 на
+    # покое этого не подтверждает: `time podman stop halogen-egress-proxy` =
+    # 10,2 с и `StopSignal SIGINT failed to stop container … resorting to
+    # SIGKILL`; то же самое дважды за 19.12. Цена — ~10 с на каждое снятие стека.
+    # Гипотеза, почему сигнал не доходит: PID 1 в образе — не сам squid (проверить
+    # `podman top halogen-egress-proxy`; если там shell, лечится `init: true`).
+    # Пока гипотеза не снята, SIGINT оставлен: он не хуже дефолтного SIGTERM,
+    # который гарантированно ждёт 30 с.
     stop_signal: SIGINT
     networks: [egress, wan]   # единственный контейнер с маршрутом в интернет (wan)
     volumes:

@@ -55,8 +55,9 @@ make cert CERT_EMAIL=admin@example.org   # Let's Encrypt → ./secrets/certs
 make public-up          # фаза 1 + waf-firewall
 ```
 
-`make public-up` не поднимет waf без читаемого сертификата — `GUARD_CERTS` в
-`Makefile` падает с внятным сообщением (боевой путь — `make cert`, предполётный
+`make public-up` не поднимет waf без читаемого **и не просроченного** сертификата —
+`GUARD_CERTS` в `Makefile` падает с внятным сообщением (с 2026-12-19 сверяет и
+срок через `openssl x509 -checkend 0`; боевой путь — `make cert`, предполётный
 без WAN — `make waf-cert-selfsigned`, см. `docs/admin-waf-preflight.md`).
 Тот же `Makefile` с 2026-12-15 требует и явный `PUBLIC_BIND_IP`
 (`GUARD_PUBLIC_BIND_IP`, раньше стоял только в `up`): без него 443 опубликовался
@@ -103,7 +104,9 @@ openssl x509 -in ./secrets/certs/fullchain.pem -noout -enddate -issuer
 Просрочка наступит тихо: waf продолжит отдавать старый сертификат, и узнают об
 этом браузеры посетителей, а не логи. Та же ловушка с происхождением: в
 `./secrets/certs` может лежать прежняя самоподпись (у self-signed issuer =
-subject), а `GUARD_CERTS` проверяет читаемость, но ни срок, ни издателя.
+subject); `GUARD_CERTS` с 2026-12-19 отсекает просрочку, но издателя не сверяет —
+самоподпись проходит намеренно (на ней держится предполёт без WAN), поэтому
+происхождение боевого сертификата после `make cert` смотрит человек.
 
 ## 4. Coraza: от «только смотреть» к блокировке
 

@@ -131,7 +131,13 @@ services:
       - "${HALOGEN_CACHE_DIR_HOST:?HALOGEN_CACHE_DIR_HOST не задан — дисковый кэш уехал бы на корневой раздел}:/cache:z"
 
   reverse-proxy:
-    image: docker.io/library/caddy:2
+    # Пин по версии (решение человека 2026-12-19): раньше был плавающий `caddy:2`,
+    # и единственный узел, который держит forward_auth и матчер @public_halogen,
+    # уезжал на новую версию сам, когда апстрим двигает тег. 2.11.9 — та же версия,
+    # что запинена в waf/Dockerfile и проверенная на сервере 2026-12-10. Дальше —
+    # тем же порядком, что и waf: правка строки и тест на сервере (чек-лист §B:
+    # forward-auth 401/200, публичный Host → 403).
+    image: docker.io/library/caddy:2.11.9
     container_name: halogen-reverse-proxy
     restart: unless-stopped
     # public — фаза 2: сюда приходит трафик от waf-firewall (публичный путь).

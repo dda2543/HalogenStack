@@ -464,7 +464,12 @@ WAF_IMAGE      := halogen-waf:local
 # его кладёт `make cert`. Расхождение лечится передачей в командной строке
 # (`make public-up CERTS_DIR=...`), а не правкой .env — так работает и предполётный
 # прогон без WAN: docs/admin-waf-preflight.md.
-GUARD_CERTS = d="$(CERTS_DIR)"; for f in fullchain.pem privkey.pem; do if [ ! -r "$$d/$$f" ]; then echo "нет $$d/$$f — Caddy не стартует (боевой: make cert; предполётная проверка без WAN: make waf-cert-selfsigned)"; exit 1; fi; done
+# Проверка срока добавлена 2026-12-19 после замера: в боевом CERTS_DIR лежала
+# самоподпись, просроченная двумя днями ранее, а читаемость её не выдавала
+# (журнал s45). Издателя guard НЕ сверяет намеренно: предполётный прогон без WAN
+# работает на self-signed, происхождение боевого сертификата проверяет человек
+# после `make cert` (docs/admin-waf-preflight.md §10 п. 1).
+GUARD_CERTS = d="$(CERTS_DIR)"; for f in fullchain.pem privkey.pem; do if [ ! -r "$$d/$$f" ]; then echo "нет $$d/$$f — Caddy не стартует (боевой: make cert; предполётная проверка без WAN: make waf-cert-selfsigned)"; exit 1; fi; done; if ! openssl x509 -in "$$d/fullchain.pem" -checkend 0 -noout >/dev/null 2>&1; then echo "срок $$d/fullchain.pem истёк — waf крутил бы просрочку молча, а браузеры отказывали бы. Сверить: openssl x509 -in $$d/fullchain.pem -noout -enddate -issuer; боевой: make cert; предполёт: make waf-cert-selfsigned DAYS=14 FORCE=1"; exit 1; fi
 
 .PHONY: waf-build waf-versions waf-validate waf-cert-selfsigned public-up public-down public-ps public-logs cert cert-renew
 

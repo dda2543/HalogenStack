@@ -838,14 +838,36 @@ ls -l ./secrets/certs/                                  # что там сейч
 openssl x509 -in ./secrets/certs/fullchain.pem -noout -issuer -enddate 2>/dev/null
 rm -f ./secrets/certs/fullchain.pem ./secrets/certs/privkey.pem   # просроченная самоподпись
 sudo ss -ltnp | grep ':80\b' || echo ":80 свободен"
-make cert CERT_EMAIL=<адрес>
+# выпуск — root-шаг: из `halogen` `make cert` не проходит (см. ниже)
+sudo certbot certonly --standalone --agree-tos -m <адрес> -d ai.dda2543.ru \
+  --deploy-hook 'sh <каталог-репозитория>/scripts/cert-deploy.sh <CERTS_DIR> halogen ai.dda2543.ru'
 openssl x509 -in ./secrets/certs/fullchain.pem -noout -issuer -enddate
 ```
 
 Последняя строка — не формальность: у Let's Encrypt `issuer` ≠ `subject`, у
 самоподписи равны (`GUARD_CERTS` издателя не сверит намеренно, см. §E.1).
 Просроченная самоподпись в `./secrets/certs` была поймана `GUARD_CERTS`
-2026-12-20 (журнал s45), поэтому её и вычищают, а не оставляют поверх.
+2026-12-20 (журнал s45), 
+**Выпуск — не из `halogen`.** `make cert` зовёт `sudo certbot certonly`, а у
+`halogen` sudo нет — замер 2026-12-20: `sudo: I'm sorry halogen. I'm afraid
+I can't do that`. Точечная sudoers-строка (`docs/admin-public.md` §3.2)
+покрывает только `certbot renew` и сознательно не расширяется, значит
+выпуск делает `dda`. Но **третий аргумент hook'а обязан оставаться
+`halogen`**: `make cert` подставляет туда `$(shell id -un)`, из `dda` это
+`dda`, а `chown -R dda` на каталоге 0700 оставил бы rootless waf без ключа.
+
+**Hook обязан знать домен.** Тот же день: `certonly --standalone` выпустил
+сертификат успешно, а `deploy-hook` завершился с кодом 2 — `CERTBOT_DOMAIN`
+в его окружении не было. Ключи лежали в `/etc/letsencrypt`, в `CERTS_DIR` —
+нет, и waf крутил бы прежнюю самоподпись молча. Теперь домен — третий
+аргумент `scripts/cert-deploy.sh`, и он же дописан в `renew_hook` внутри
+`/etc/letsencrypt/renewal/ai.dda2543.ru.conf`.
+
+**«Certificate not yet due for renewal» — это стоп.** Так certbot отвечает,
+когда в `/etc/letsencrypt` уже лежит живой сертификат (2026-12-20 он там
+был, хотя в `./secrets/certs` лежала просроченная самоподпись). Ответ
+«Renew & replace» тратит лимит дубликатов — 5 сертификатов в неделю на
+связку доменов.
 
 Если `make cert` падает по таймауту — подозревать правило роутера, но **не
 перебирать подряд**: у Let's Encrypt лимит 5 неуспешных валидаций в час на

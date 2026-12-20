@@ -516,10 +516,14 @@ cert: ## make cert CERT_EMAIL=admin@... — выпуск сертификата 
 	@echo "Требования: DNS $(PUBLIC_DOMAIN) → IP сервера; порт 80 на хосте свободен (waf слушает 443)."
 	@echo "Сертификат поедет в $(abspath $(CERTS_DIR)); контейнер читает CERTS_DIR из .env/окружения — сверьте (см. комментарий у GUARD_CERTS)."
 	sudo certbot certonly --standalone --agree-tos -m $(CERT_EMAIL) -d $(PUBLIC_DOMAIN) \
-	  --deploy-hook 'sh $(CURDIR)/scripts/cert-deploy.sh $(abspath $(CERTS_DIR)) $(shell id -un)'
+	  --deploy-hook 'sh $(CURDIR)/scripts/cert-deploy.sh $(abspath $(CERTS_DIR)) $(shell id -un) $(PUBLIC_DOMAIN)'
 
 cert-renew: ## продлить сертификаты и перезапустить waf (иначе Caddy держит старый)
-	sudo certbot renew
+	# hook передаётся здесь явно, а не ждёт того, что certbot записал в
+	# /etc/letsencrypt/renewal/*.conf: `cert-renew` обязан разложить сертификат
+	# даже если conf пережил переустановку certbot. Владелец — $(shell id -un),
+	# из крона это halogen; из root-шелуса он же даст root и waf ключ не прочитает.
+	sudo certbot renew --deploy-hook 'sh $(CURDIR)/scripts/cert-deploy.sh $(abspath $(CERTS_DIR)) $(shell id -un) $(PUBLIC_DOMAIN)'
 	-$(PODMAN) restart halogen-waf
 
 # --- Фаза 3: мониторинг ------------------------------------------------------

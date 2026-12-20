@@ -131,8 +131,9 @@ XDG_RUNTIME_DIR=/run/user/<UID_HALOGEN>
 
 ### 3.2 Предпосылки серверной части
 
-`make cert-renew` = `sudo certbot renew` + `podman restart halogen-waf`, и из
-крона он проходит только при четырёх условиях:
+`make cert-renew` = `sudo /usr/local/sbin/halogen-cert-renew` (root-owned обёртка
+ниже в этом разделе; она зовёт `certbot renew --deploy-hook`) + `podman restart
+halogen-waf`, и из крона он проходит только при четырёх условиях:
 
 1. **sudo для `halogen` — ровно одна команда, и это НЕ `certbot`.** У `halogen`
    sudo нет (§5 `CLAUDE.md`). Сузить его до `certbot renew` нельзя: **правило
@@ -210,7 +211,10 @@ curl -v https://ai.dda2543.ru/ 2>&1 | grep -i 'expire date'   # срок из ж
 
 **Сквозная проверка окна не требует ждать полосу продления** (пройдено 2026-12-20):
 правило `certbot-80` включают вручную, в эти 15 минут запускают
-`sudo certbot renew --dry-run`, затем правило выключают. Проход `--dry-run`
+`sudo certbot renew --dry-run`, затем правило выключают. **Команду вводит `dda`**:
+sudo у `halogen` покрывает только обёртку с нулём аргументов (разбор выше), и
+`certbot` через него не проходит с 2026-12-20 — из-под `halogen` та же строка
+даст отказ sudo ещё до обращения к Let's Encrypt. Проход `--dry-run`
 отличается от молчания боевого вызова на свежем сертификате и **не трогает боевой
 бюджет неуспешных валидаций**: в выводе появилась строка `Account registered.` —
 значит certbot зарегистрировал аккаунт на staging-сервере (замер 2026-12-20).

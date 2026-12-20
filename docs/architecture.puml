@@ -1,0 +1,132 @@
+' halogen-stack — PlantUML-версия двух схем docs/architecture.md.
+'
+' Это НЕ замена ASCII-рисунков в architecture.md: ASCII остаётся в доке, потому
+' что он читается в git diff и без рендера. Здесь те же схемы, но развёрнутые до
+' состава сетей у каждого сервиса, ровно двух пробросов на хост и матчера
+' @public_halogen — то, что в ASCII не размечается.
+'
+' При расхождении правит оба места за одну правку; канон фактов — architecture.md
+' (и compose.yaml / compose.public.yaml / compose.monitoring.yaml / config/caddy/*).
+'
+' Адреса обезличены (§8): плейсхолдеры записаны квадратными скобками —
+' [LAN_IP] и [PUBLIC_BIND_IP], потому что угловые скобки PlantUML разбирает
+' как теги разметки.
+'
+' Рендер (нужны java и graphviz, в контейнере агента их нет):
+'   plantuml -tpng docs/architecture.puml      # два файла: halogen-stack.png,
+'                                              # halogen-metrics.png
+'   plantuml -tsvg docs/architecture.puml
+' Без graphviz (layout по умолчанию, вложенность контейнеров хуже):
+'   plantuml -tpng -tpng docs/architecture.puml
+' Либо сервер рендера через HTTP_PROXY (см. /docs/CLAUDE.md §3 про прокси).
+
+@startuml halogen-stack
+title halogen-stack — схема (docs/architecture.md §1)
+left to right direction
+
+skinparam shadowing false
+skinparam defaultFontSize 12
+skinparam ArrowColor #4D4D4D
+skinparam ArrowFontSize 11
+skinparam note {
+  BackgroundColor #FFFDE7
+  BorderColor #B5A642
+}
+
+cloud "интернет" as INET #EFEFEF
+agent "агенты: 3 ноутбука\n(персональные ключи)" as AG #DDEBF7
+node "роутер MikroTik\nVLAN 20 = 10.20.0.0/24\ndst-nat 443 (окно :80 для ACME)\ninput: drop in-interface=ether1-WAN1" as ROUTER #F5F5F5
+
+node "Хост стека — Ubuntu, podman rootless\n(uid 0 контейнера = uid halogen)" as HOST #FBFBF9 {
+  component "waf-firewall\nCaddy 2.11.9 + Coraza, CRS v4.25.0\nсеть public\nпорт хоста [PUBLIC_BIND_IP]:443 -> 8443" as WAF
+  component "reverse-proxy (Caddy 2.11.9)\nсети public + internal\nпорт хоста [LAN_IP]:8731 -> 8080" as RP
+  component "internal-auth-provider (node)\nсеть internal, :9000\nпортов на хосте нет" as AUTH
+  component "halogen-flash-server 0.21.0\nсеть internal, :8731\nGPU-проброс + ipc: host" as HALO
+  component "web-ui (Open WebUI v0.12.4)\nсети internal + egress, :8080\nOFFLINE_MODE=true" as WEB
+  component "egress-proxy (squid 6.6)\nсети egress + wan, :3128" as SQUID
+  artifact "keys.acl на хосте (0600)\n4 ключа, перечитывание по mtime" as KEYS #FFF7E0
+}
+
+INET --> WAF : 443/tcp, TLS ai.dda2543.ru\n(через dst-nat роутера)
+ROUTER ..> HOST : containment «сервер -> LAN»\nзапрещён
+AG --> RP : WG-туннель на [LAN_IP]:8731\n/v1/* + Authorization: Bearer
+WAF --> RP : reverse_proxy — только web-ui
+RP <--> AUTH : forward-auth на каждый /v1-запрос
+RP --> HALO : /v1* и /healthz — после 200 от auth
+RP --> WEB : catch-all: всё кроме /v1* и /healthz
+WEB --> RP : web-ui -> LLM, сервисный ключ
+WEB --> SQUID : HTTP_PROXY=egress-proxy:3128
+SQUID --> INET : whitelist доменов, метод GET,\nallowlist Content-Type
+AUTH ..> KEYS : читает только он
+
+note right of WAF
+  Публичный Host -> 403 на /v1* и /healthz
+  (матчер @public_halogen): API и версия
+  движка наружу не читаются.
+  Тело чата (/api/chat/*, /api/v1/chats/*,
+  /api/v1/messages*) — DetectionOnly.
+end note
+
+note bottom of HOST
+  Пробросов на хост ровно два: [LAN_IP]:8731
+  и [PUBLIC_BIND_IP]:443.
+  Наружу имеют маршрут только egress-proxy,
+  mon-collector и mon-blackbox; остальные —
+  в podman-сетях без шлюза.
+  Ключей у halogen нет (HALOGEN_API_KEY — roadmap),
+  защита движка сетевая: его спрашивает только
+  reverse-proxy.
+end note
+@enduml
+
+
+@startuml halogen-metrics
+title halogen-stack — метрики: push на чужой приёмник (docs/architecture.md §6)
+left to right direction
+
+skinparam shadowing false
+skinparam defaultFontSize 12
+skinparam ArrowColor #4D4D4D
+skinparam ArrowFontSize 11
+skinparam frame {
+  BorderColor #6B6B6B
+}
+skinparam note {
+  BackgroundColor #FFFDE7
+  BorderColor #B5A642
+}
+
+frame "podman-сеть internal (без шлюза)" as NINT #EEF3F8 {
+  component "halogen-flash-server :8731\n/metrics" as HALO
+  component "internal-auth-provider :9000\nhalogen_authz_*" as AUTH
+  component "mon-node-exporter v1.13.1 :9100\n/ -> /host:ro,rslave" as NODE
+}
+
+frame "podman-сеть monitoring (со шлюзом)" as NMON #EEF3F8 {
+  component "mon-collector (prometheus v3.17.0)\nцели: halogen, auth, node,\nblackbox-lan, blackbox-public, self\n9090 наружу не публикуется" as COLL
+  component "mon-blackbox v0.30.0\nмодули tcp_connect + http\n(cap_drop ALL, ICMP нет)" as BB
+}
+
+node "адреса хоста\nwg0 [LAN_IP] · VLAN 20 [PUBLIC_BIND_IP]" as HOSTADDR #FBFBF9
+node "хост: root-крон" as CRON #F5F5F5
+artifact "textfile-каталог\nGPU, контейнеры, датчики,\nhalogen_net_*, WG-хендшейки" as TXT #FFF7E0
+cloud "monitoring.dda.srv (чужой)\nVictoriaMetrics :8428\n/api/v1/write -> Grafana" as VM #EFEFEF
+
+COLL --> HALO : scrape
+COLL --> AUTH : scrape
+COLL --> NODE : scrape
+COLL --> BB : scrape
+BB --> HOSTADDR : пробы [LAN_IP]:8731\nи [PUBLIC_BIND_IP]:443
+COLL --> VM : remote_write (единственный\nпуть наружу у коллектора)
+CRON ..> TXT : пишет
+TXT ..> NODE : node_exporter подхватывает\nбез рестарта
+
+note bottom of NMON
+  Входящих слушателей не добавлено: скрейк —
+  это входящее соединение, поэтому коллектор
+  ходит в сети сам и толкает данные наружу.
+  external_labels.cluster = halogen.
+  Конфиг рендерит make mon-render
+  (prometheus.rendered.yml, вне git).
+end note
+@enduml

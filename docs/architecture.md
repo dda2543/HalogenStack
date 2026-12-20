@@ -6,6 +6,9 @@
 Сверено с `compose.yaml`, `compose.public.yaml`, `compose.monitoring.yaml`,
 `config/caddy/*`, `auth-provider/server.js` — 2026-12-20.
 
+PlantUML-версия схем §1 и §6 — `architecture.puml` (для рендера в картинки;
+ASCII ниже остаётся каноном для чтения в diff). При расхождении править оба места.
+
 ## 1. Схема
 
 ```

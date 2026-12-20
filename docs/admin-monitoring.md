@@ -91,7 +91,7 @@ Pi, а `Internal` запрещает контейнерам лишь исход�
 | Файл | Где выполняется | Что |
 |---|---|---|
 | `compose.monitoring.yaml` | halogen-хост | `mon-node-exporter`, `mon-blackbox`, `mon-collector`; поднимается вместе с фазой 1 (`name: halogen-stack`) |
-| `monitoring/prometheus.yml.in` | halogen-хост | шаблон: цели скрейка + `remote_write`; плейсхолдеры `$LAN_IP`/`$MON_PUSH_URL` подставляет `make mon-render` (prometheus их сам не раскрывает), в git рендер не ездит |
+| `monitoring/prometheus.yml.in` | halogen-хост | шаблон: цели скрейка + `remote_write`; плейсхолдеры `$LAN_IP`/`$PUBLIC_BIND_IP`/`$MON_PUSH_URL` подставляет `make mon-render` (prometheus их сам не раскрывает), в git рендер не ездит |
 | `monitoring/blackbox.yml` | halogen-хост | модули проб: LAN-путь 8731 и публичный 443 |
 | `scripts/mon-wg-textfile.sh` | halogen-хост, **root-крон** | WG-хендшейки в textfile-каталог node-exporter |
 | `scripts/mon-gpu-textfile.sh`, `scripts/mon-containers-textfile.sh` | halogen-хост, крон от `halogen` | загрузка GPU и VRAM из sysfs amdgpu; «стек жив» по 9 контейнерам |
@@ -119,8 +119,8 @@ monitoring-хоста нет с 2026-12-13: приёмник там чужой �
 | node-exporter (textfile) | `halogen_wg_peers_stale` | путь агентов мёртв раньше, чем это заметят пользователи |
 | node-exporter (textfile) | `halogen_gpu_busy_percent`, `halogen_gpu_vram_used_bytes`, `halogen_gpu_vram_total_bytes` | загрузка GPU и VRAM без третьего проброса: sysfs amdgpu world-readable, скрипт идёт от `halogen` (`scripts/mon-gpu-textfile.sh`) |
 | node-exporter (textfile) | `halogen_container_up{name="…"}` | «стек жив» одной панелью: 9 контейнеров, включая waf и squid, до которых коллектор не дотянется никогда (`scripts/mon-containers-textfile.sh`) |
-| blackbox | `probe_success`, `probe_http_status_code` | 8731 с LAN/WG-пути и 443 публичным `Host`; `probe_success = 1` уже означает «код из `valid_status_codes`», отдельная проверка на 403 не нужна. Имя метрики кода подтверждено перечислением 2026-12-13: `probe_http_status_code`, а не `probe_status_code` |
-| blackbox | `probe_ssl_earliest_cert_expiry` | срок сертификата (сейчас там self-signed предполёта — алерт загорится сразу) |
+| blackbox | `probe_success`, `probe_http_status_code` | 8731 с LAN/WG-пути и 443 публичным `Host`; `probe_success = 1` уже означает «код из `valid_status_codes`», отдельная проверка на 403 не нужна. Имя метрики кода подтверждено перечислением 2026-12-13: `probe_http_status_code`, а не `probe_status_code`. Цель пробы на 443 берётся из `$PUBLIC_BIND_IP`, а не из `$LAN_IP` (2026-12-20): waf публикует 443 на нём, и после переезда проба по `LAN_IP` стала бы красной ровно в момент переезда |
+| blackbox | `probe_ssl_earliest_cert_expiry` | срок сертификата. **Единственный сигнал о сроке**: в модуле `https_2xx_public` стоит `insecure_skip_verify`, а Go с ним не проверяет ни цепь, ни validity — просроченный сертификат оставляет `probe_success = 1`, и только эта метрика уходит в прошлое. Значение — самый ранний `Not After` по цепи, у Let's Encrypt это сам лист (промежуточные живут дольше) |
 | сам коллектор | `prometheus_remote_storage_samples_{in_total,total,pending,retried_total,failed_total}` | monitoring.dda.srv лёг, и метрики начинают теряться. Отправленное — в `samples_total`: метрики `…_sent_total` в 3.17.0 нет (перечисление живого коллектора, 2026-12-13) |
 
 Единицы `llamacpp:kv_cache_usage_ratio` (0…1 или 0…100) справочник не говорит —
@@ -215,9 +215,12 @@ skopeo inspect --raw docker://docker.io/prom/prometheus:latest | sha256sum
    рендера `remote_write` уходит строкой `$MON_PUSH_URL`
    (`unsupported protocol scheme ""` в логе), а blackbox пробует хост с именем
    `$LAN_IP`. В рендере реальные адреса, поэтому он вне git (`.gitignore`), и
-   монтируется в контейнер именно он. Цель — предок `make mon-up`, руками её
-   вызывать не обязательно, но после любой правки `.env` конфигурация меняется
-   только через рендер. Если файл удалить руками, podman создаст на этом пути
+   монтируется в контейнер именно он. Подставляются `$LAN_IP`, `$PUBLIC_BIND_IP`
+   и `$MON_PUSH_*`; пустой `$PUBLIC_BIND_IP` рендерит публичную пробу на `LAN_IP`
+   — это штатный предполёт, где адрес передают аргументом `make` (после переезда
+   на открытый WAN значение живёт в `.env`, и фолбэк не срабатывает). Цель —
+   предок `make mon-up`, руками её вызывать не обязательно, но после любой
+   правки `.env` конфигурация меняется только через рендер. Если файл удалить руками, podman создаст на этом пути
    каталог, и prometheus упадёт с «config file is a directory» — лечится
    повторным `make mon-render`;
 4. `make mon-up` — поднимает **только три контейнера коллектора**: имена сервисов

@@ -127,9 +127,12 @@ WireGuard-адрес сервера.
 /ip firewall nat add chain=dstnat action=dst-nat to-addresses=10.20.0.10 to-ports=443 \
     protocol=tcp in-interface=ether1-WAN dst-port=443 comment="halogen: WebUI"
 # ACME: certbot --standalone на сервере занимает :80 на время выпуска/продления.
-# В остальное время на :80 никто не слушает → снаружи «connection refused».
+# Правило по умолчанию ВЫКЛЮЧЕНО, окно ему открывает планировщик (§4b).
+# comment здесь — ключ, по которому скрипт находит правило: латиницей, без
+# пробелов и без кавычек (в §5 тот же совет про комментарии был «для чтения»,
+# здесь он функциональный).
 /ip firewall nat add chain=dstnat action=dst-nat to-addresses=10.20.0.10 to-ports=80 \
-    protocol=tcp in-interface=ether1-WAN dst-port=80 comment="halogen: ACME"
+    protocol=tcp in-interface=ether1-WAN dst-port=80 disabled=yes comment=certbot-80
 # Опционально: агенты извне. Без этого WireGuard работает только внутри сети.
 /ip firewall nat add chain=dstnat action=dst-nat to-addresses=10.20.0.10 to-ports=51820 \
     protocol=udp in-interface=ether1-WAN dst-port=51820 comment="halogen: WireGuard (агенты извне)"
@@ -137,6 +140,54 @@ WireGuard-адрес сервера.
 
 Если вместо 80 выберете DNS-01 (выпуск сертификата через API DNS-провайдера),
 правило для :80 не нужен — см. `docs/admin-public.md` §6.
+
+## 4b. Планировщик: окно на :80 под продление сертификата
+
+Схема и разбор — `docs/admin-public.md` §3 (решение человека 2026-12-20). Смысл
+в двух строках: сертификат Let's Encrypt живёт 90 дней, `certbot renew` берётся
+его продлевать, когда осталось ≤30 дней, значит **окна должны повторяться чаще,
+чем раз в 30 дней** — иначе полоса продления промахивается при некоторой дате
+выпуска. Отсюда окна 1-го и 15-го каждого месяца (промежуток ≤17 дней), а не
+«раз в 60 дней»: последний вариант даёт промежуток 59–62 дня и на нашей фазе
+промахивается сразу (разбор с датами — §3.1 того же дока).
+
+Сервер в 05:12 тех же дней запускает `make cert-renew`; сам `certbot renew` в
+лишние окна завершается молча, ничего не продлевая.
+
+```routeros
+/system clock set date-format=yyyy-mm-dd
+
+/system scheduler add name=open-80 interval=1d start-time=05:10:00 \
+    policy=read,test,write,policy comment="halogen: ACME window on" \
+    on-event=":local d [/system clock get date]; :local dy [:pick \$d 8 10]; :if (\$dy=\"01\" || \$dy=\"15\") do={ /ip firewall nat enable [find comment=certbot-80] }"
+
+# выключение — БЕЗ условия и каждый день: если роутер перезагрузился внутри
+# окна, правило закроется следующим заходом, а не останется открытым
+/system scheduler add name=close-80 interval=1d start-time=05:25:00 \
+    policy=read,test,write,policy comment="halogen: ACME window off" \
+    on-event="/ip firewall nat disable [find comment=certbot-80]"
+```
+
+Три вещи, без которых листинг молча не работает (все три — про то, что
+планировщик не отвечает в терминал):
+
+1. **`date-format`.** Дата режется `[:pick]`-ом по позициям и прав только при
+   `yyyy-mm-dd`. В дефолте (`mm.dd.yyyy`) `$d` = `12.20.2026`, «месяцем»
+   оказывается день, условие не исти никогда — правило просто никогда не
+   откроется, ошибок не будет. Проверить: `/system clock get date` →
+   `2026-12-20`.
+2. **`policy` планировщика.** `enable`/`disable` правила firewall требует
+   `write` в `policy` задачи; без него скрипт пишет «package requires write
+   access» в `/log`, а не в терминал.
+3. **Прогон вручную.** `/system scheduler run open-80` (в день, когда условие
+   истинно, либо временно убрав условие) → `/ip firewall nat print where
+   comment=certbot-80` → `disabled=no`, затем `run close-80` → `disabled=yes`;
+   ошибки — в `/log print`.
+
+Окно 15 минут (05:10 → 05:25) при продлении в 05:12 — запас на расхождение
+часов роутера и сервера: оба должны быть на NTP, проверка —
+`/system clock print` и `date` на хосте. Дешевле, чем проваленная валидация:
+у Let's Encrypt лимит 5 неуспешных валидаций в час на домен.
 
 ## 5. Фильтрация forward
 

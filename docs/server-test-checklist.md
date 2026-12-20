@@ -896,6 +896,12 @@ FAIL'ами, инверсия проверок RAM-only → дисковый к�
       `tool torch interface=vlan20` под `curl` снаружи показывает внешний адрес,
       и хостовый nft-лог (`docs/admin-public.md` §4) печатает `SRC=<внешний-IP>`.
       MFA в Open WebUI при этом выключен: его лимитер привязан к IP.
+- [ ] роутер наружу молчит, кроме проброшенного 443 (`docs/admin-router-mikrotik.md`
+      §4a): снаружи `dig +time=3 +tries=1 @<PUBLIC_IP> ai.dda2543.ru`,
+      `nc -vz <PUBLIC_IP> 8291` и `curl -m5 http://<PUBLIC_IP>/` → **таймаут**, при
+      этом `nc -vz <PUBLIC_IP> 443` → `refused` (dst-nat и forward живы). Резолвер
+      `allow-remote-requests=yes` глобально не трогать: через роутер резолвит весь
+      LAN, включая наши статики.
 - [ ] окно продления (`docs/admin-router-mikrotik.md` §4b) живёт в обе стороны:
       в окне (05:10–05:25 1-го или 15-го числа) `sudo certbot renew --dry-run`
       проходит, вне окна правило `certbot-80` снова `disabled=yes`

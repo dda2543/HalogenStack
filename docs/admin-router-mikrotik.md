@@ -159,11 +159,9 @@ WinBox 8291, API 8728, его собственный www на :80 (пока на
 выключено). Сверка: `/ip service print` и наружные `nc -vz <PUBLIC_IP> 8291`,
 `curl -m5 http://<PUBLIC_IP>/`.
 
-Финальный `drop in-interface=ether1-WAN1` выше `;;; drop invalid` закрывает и это, и **открытый резолвер**: `/ip dns print` → `allow-remote-requests=yes`
-(замер 2026-12-20), то есть `:53` с WAN отвечает. Глобально эту настройку
-выключать нельзя — весь LAN резолвит через роутер, включая наши статики
-(`halogen-server.local`, `ai.dda2543.ru`), поэтому лечится именно дропом с WAN,
-а не `/ip dns set`.
+Финальный `drop in-interface=ether1-WAN1` закрывает и это, и **открытый резолвер**
+(`/ip dns print` → `allow-remote-requests=yes`, замер 2026-12-20, то есть `:53` с
+WAN отвечает). Ранбук дропа — §4a.
 
 WireGuard-прокси дропу не помеха: у `HWG` пир с
 `endpoint-address=192.168.100.208` (замер 2026-12-20;
@@ -176,6 +174,90 @@ WireGuard-прокси дропу не помеха: у `HWG` пир с
 `reverse-proxy` выключен. После привязки проверять не только снаружи
 (`nc -vz <PUBLIC_IP> 8291` → таймаут), но и из LAN: подсеть `192.168.1.0/24` в
 привязку не попала.
+
+## 4a. Финальный drop input с WAN
+
+Дыра того же происхождения, что и незакрытый `winbox` в §4: несопоставленный пакет
+RouterOS пропускает, а правила 20/21 (лист `WAN`) на `ether1-WAN1` не действуют
+(§4). Наружу торчит всё, что слушает сам роутер, — в том числе резолвер
+(`allow-remote-requests=yes`). Глобально резолвер выключать нельзя: через роутер
+резолвит весь LAN, включая наши статики (`halogen-server.local`,
+`ai.dda2543.ru`, `monitoring.dda.srv`), поэтому лечится именно дропом с WAN, а не
+`/ip dns set`.
+
+**Решение человека 2026-12-20: роутер из интернета не администрируется** — дроп
+без белого списка. Ошибка в порядке правил лечится из LAN (WinBox/ssh) или serial,
+не паникой.
+
+**Единственное жёсткое условие — порядок.** Дроп ставится **ниже**
+`accept connection-state=established,related` и **выше** правила с комментарием
+`drop invalid`. Выше первого — режутся ответы на исходящие самого роутера (NTP,
+`/tool fetch` у `awg-proxy-ru-update`). Ниже второго — правило попадает в хвост,
+где его закрывают прочие.
+
+Сначала читаем цепочку и выписываем номера (`#` из `print`; после каждой вставки
+номера съезжают — перепечатывать):
+
+```routeros
+/ip firewall filter print where chain=input
+/ip firewall filter print where chain=input and comment~"invalid"
+```
+
+Рядом две сверки. Легитимные accept'ы с WAN выше точки вставки (свой L2TP/IPsec,
+WireGuard-слушатель роутера) — если есть, они обязаны остаться **над** дропом.
+И что второй WAN нет:
+
+```routeros
+/ip route print where dst-address="0.0.0.0/0"
+/interface print where name~"WAN"
+```
+
+Вставка (`<ID>` — номер правила `drop invalid`):
+
+```routeros
+/ip firewall filter add chain=input action=drop in-interface=ether1-WAN1 comment="halogen: drop input from WAN" place-before=<ID>
+```
+
+Комментарий латиницей (§5). Если `accept established,related` выше точки вставки
+**нет**, дроп обязан получить `connection-state=new`, иначе срежет ответы роутера на
+его же исходящие:
+
+```routeros
+/ip firewall filter add chain=input action=drop in-interface=ether1-WAN1 connection-state=new comment="halogen: drop new from WAN" place-before=<ID>
+```
+
+**Что остаётся живым и почему.** dst-nat 443 и окно ACME на :80 (§4b) уходят в
+`forward`, цепочка `input` их не видит, — дроп их не касается. `HWG` — WG-клиент
+(замер 2026-12-20, §4): handshake исходящий, ответы проходят `established,related`.
+Доступ к роутеру по VPN тоже выживает: пакет приходит с `in-interface=HWG`, а дроп
+привязан к `ether1-WAN1`. То же про PPPoE `Internet-MTS`: он **не** накрывается этим
+дропом, и если его когда-нибудь включат — нужен второй дроп или честный лист `WAN`.
+
+Если интернет-администрирование понадобится — дроп не отключать, а поставить над
+ним `action=accept` по постоянному адресу администратора (`src-address-list`).
+
+**Проверка — снаружи, с мобильного интернета:**
+
+```
+dig +time=3 +tries=1 @<PUBLIC_IP> ai.dda2543.ru   # → таймаут (до дропа — ответ)
+nc -vz <PUBLIC_IP> 8291                           # → таймаут
+curl -m5 -sv http://<PUBLIC_IP>/                  # → таймаут
+nc -vz <PUBLIC_IP> 443                            # → refused, НЕ таймаут
+```
+
+Четвёртая строка — регрессия: `refused` значит «dst-nat и forward живы, слушателя
+просто ещё нет» (состояние до переезда `PUBLIC_BIND_IP`, журнал s48). `timeout`
+вместо `refused` = дроп залез в forward-путь, правило убирать и разбираться.
+Признак на роутере — растущий счётчик:
+`/ip firewall filter print stats where comment~"drop input from WAN"`.
+
+Регрессия по месту: `/ping 1.1.1.1` с роутера отвечает, `nslookup ai.dda2543.ru` из
+LAN отвечает, WinBox открывается из `192.168.100.0/24` и `192.168.101.0/24` (из
+`192.168.1.0/24` не обязан — подсеть в привязку `winbox` не попала, §4).
+
+Отдельно, если роутеру выдан публичный IPv6: `/ip firewall filter` — только IPv4.
+Смотреть `/ipv6 address print` и `/ipv6 firewall filter print`; при живом префиксе
+и пустом фильтре v6-адреса сервисов остаются доступны, v4-дроп их не касается.
 
 ## 4b. Планировщик: окно на :80 под продление сертификата
 

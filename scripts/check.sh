@@ -859,6 +859,117 @@ sec_E() {
   fi
 }
 
+# Предпосылки продления сертификата. Отдельная секция и вызывается вместе с E,
+# потому что относится к публичному входу. Смысл именно в машинной проверке:
+# живой прогон `make cert-renew` **из крона** отложен до 2027-01-01 (решение
+# человека 2026-12-20), и до него это единственный способ увидеть, что путь цел,
+# не дожидаясь молчаливой смерти сертификата 2027-03-20.
+#
+# Всё ниже читается от обычного пользователя стека; из привилегий — только
+# `sudo -n -l` (список своих NOPASSWD-правил, пароля не спрашивает).
+sec_E1() {
+  section "E1. Предпосылки продления сертификата"
+
+  # Путь дублирует CERT_RENEW_ROOT из Makefile: проверить соответствие make-
+  # переменной отсюда нельзя (make не читает .env и не вызывается из check.sh).
+  local w=${CERT_RENEW_ROOT:-/usr/local/sbin/halogen-cert-renew}
+  if [ ! -x "$w" ]; then
+    fail "обёртки продления нет: $w — «make cert-renew-render» и «sudo install» (docs/admin-public.md §3.2)"
+  else
+    local ow om
+    ow=$(stat -c %U "$w" 2>/dev/null)
+    if [ "$ow" = root ]; then pass "обёртка $w принадлежит root"
+    else fail "обёртка $w принадлежит $ow — по sudoers это root для её владельца"; fi
+    om=$(stat -c %a "$w" 2>/dev/null)
+    case "$om" in
+      *[2367]) fail "обёртка $w доступна на запись не только root (mode $om) — то же самое: root" ;;
+      *)       pass "обёртка $w: mode $om, пишет только root" ;;
+    esac
+  fi
+
+  # Широкое правило на certbot = root, потому что `--deploy-hook` исполняется от
+  # root. Правило `certbot renew` без аргументов — не широкое, но и нерабочее:
+  # sudoers сверяет всю строку аргументов, а make передаёт --deploy-hook
+  # (замер 2026-12-20), поэтому cron упадёт. Обе формы — расход.
+  if command -v sudo >/dev/null 2>&1 && sudo -n -l >/dev/null 2>&1; then
+    local sl; sl=$(sudo -n -l 2>/dev/null)
+    case "$sl" in
+      *"$w"*) pass "sudoers разрешает $w без пароля" ;;
+      *)      fail "в sudoers нет NOPASSWD-строки для $w — cron упадёт в $HOME/cert-renew.log" ;;
+    esac
+    case "$sl" in
+      */usr/bin/certbot*) fail "в sudoers осталось правило на certbot: с аргументами это root, без --deploy-hook продление не проходит" ;;
+      *)                  pass "правила на certbot в sudoers нет (продление идёт через обёртку)" ;;
+    esac
+  else
+    skip "sudo -n -l недоступен — проверку sudoers пропускаю (из крона от halogen она обязательна)"
+  fi
+
+  if command -v loginctl >/dev/null 2>&1; then
+    local ling; ling=$(loginctl show-user "$(id -un)" --property=Linger 2>/dev/null | sed -n 's/^Linger=//p')
+    if [ "$ling" = yes ]; then pass "linger включён — /run/user/$(id -u) живёт с загрузки"
+    else fail "linger у $(id -un) не включён ($ling) — podman из крона не найдёт XDG_RUNTIME_DIR"; fi
+  else
+    skip "loginctl нет — предпосылку linger проверить нечем"
+  fi
+
+  if command -v systemctl >/dev/null 2>&1; then
+    local t; t=$(systemctl is-enabled certbot.timer 2>/dev/null)
+    case "$t" in
+      enabled|enabled-static|enabled-runtime|static)
+        fail "certbot.timer включен ($t) — с полосы продления он начнёт долбиться в закрытый :80 и мешать окну" ;;
+      disabled|masked) pass "штатный certbot.timer выключен ($t)" ;;
+      *) info "certbot.timer: состояние не читается (${t:-нет такого юнита}) — сверить вручную" ;;
+    esac
+  else
+    skip "systemctl нет — предпосылку certbot.timer проверить нечем"
+  fi
+
+  if command -v crontab >/dev/null 2>&1; then
+    local ct; ct=$(crontab -l 2>/dev/null)
+    if [ -z "$ct" ]; then
+      fail "у $(id -un) нет crontab — продление запускать некому (docs/admin-public.md §3)"
+    else
+      case "$ct" in
+        *"make cert-renew"*) pass "crontab: строка cert-renew есть" ;;
+        *) fail "crontab: строки cert-renew нет — сертификат продлевать некому" ;;
+      esac
+      case "$ct" in
+        *"/run/user/$(id -u)"*) pass "crontab: XDG_RUNTIME_DIR=/run/user/$(id -u) задан" ;;
+        *) fail "crontab: нет XDG_RUNTIME_DIR=/run/user/$(id -u) — podman из крона не поднимется" ;;
+      esac
+    fi
+  else
+    skip "crontab нет — предпосылку расписания проверить нечем"
+  fi
+
+  # Расхождение make и контейнера: make НЕ читает .env, поэтому CERTS_DIR из .env
+  # меняет каталог, который читает waf, но не тот, куда кладёт сертификат обёртка.
+  local cdv; cdv=$(dotenv_get CERTS_DIR || true)
+  if [ -n "$cdv" ]; then
+    fail "CERTS_DIR задан в .env ($cdv) — обёртка же кладёт в ./secrets/certs: расхождение §3.2"
+  else
+    pass "CERTS_DIR в .env не задан — make и контейнер смотрят в ./secrets/certs"
+  fi
+
+  local certs; certs=$(cfg_get CERTS_DIR); certs=${certs:-./secrets/certs}
+  if [ -r "$certs/fullchain.pem" ] && command -v openssl >/dev/null 2>&1; then
+    local end epoch days now
+    end=$(openssl x509 -in "$certs/fullchain.pem" -noout -enddate 2>/dev/null | sed -n 's/^notAfter=//p')
+    now=$(date +%s); epoch=$(date -d "$end" +%s 2>/dev/null || true)
+    if [ -n "$epoch" ]; then
+      days=$(( (epoch - now) / 86400 ))
+      if [ "$days" -gt 30 ]; then
+        pass "сертификат: осталось $days дн. — полоса продления (≤30) ещё не наступила"
+      else
+        fail "сертификат: осталось $days дн. — продление должно пройти в ближайшее окно, сверить $HOME/cert-renew.log"
+      fi
+    else
+      info "срок сертификата не читается (дата '$end' распарсилась иначе) — openssl x509 -enddate"
+    fi
+  fi
+}
+
 # --- самопроверка хелперов ---------------------------------------------------
 selftest() {
   local tdir rc=0 v
@@ -922,6 +1033,7 @@ want_section A1 && sec_A1
 want_section B  && sec_B
 want_section C  && sec_C
 want_section E  && sec_E
+want_section E  && sec_E1
 
 printf '\n%sИтог:%s PASS %d · FAIL %d · SKIP %d\n' "$C_B" "$C_0" "$N_PASS" "$N_FAIL" "$N_SKIP"
 if [ "$N_FAIL" != 0 ]; then

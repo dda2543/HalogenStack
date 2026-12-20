@@ -225,7 +225,7 @@ blackbox-exporter, коллектор; приёмник, Grafana и прощик
   root возвращается). Предпосылки (`enable-linger`, лог в `$HOME`, sudoers одной
   строкой), разбор с датами и мины ввода планировщика — `docs/admin-public.md` §3
   и `admin-router-mikrotik.md` §4b; сам прогон крона отложен до 2027-01-01, до него
-  путь держит `GUARD_CERT_RENEW_ROOT`. Порядок открытия WAN и переезд
+  путь держат `GUARD_CERT_RENEW_ROOT` и `check.sh` §E1. Порядок открытия WAN и переезд
   `PUBLIC_BIND_IP` на адрес VLAN 20 — `docs/admin-waf-preflight.md` §10; за этим
   адресом едет цель публичной blackbox-пробы, а bind 443 сверяет `check.sh` §B.
 - **IP клиента на waf недоступен — принято как третье ограничение изоляции**

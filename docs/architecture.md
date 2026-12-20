@@ -159,7 +159,9 @@ dst-nat. Резервируются только исходящие (у squid, a
   требует рестарта); `WEBUI_SECRET_KEY` и сервисный ключ — в `.env`;
   сертификат — файлом с хоста (`make cert`, deploy-hook). Ключи пользователей
   Open WebUI, их allow-list путей и гранты моделей живут в БД внутри тома
-  `webui_data`; env задаёт для них только значения по умолчанию.
+  `webui_data`; для allow-listа путей в `compose.yaml` задан пол
+  (`ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS` + `API_KEYS_ALLOWED_ENDPOINTS`) — иначе
+  новый том молча оставил бы выпущенные ключи без ограничений.
 - **Наружу имеют маршрут три контейнера:** `egress-proxy` (web-ui → whitelist),
   `mon-collector` (`remote_write` приёмнику), `mon-blackbox` (пробы на адрес
   хоста). Остальные — в сетях без шлюза.

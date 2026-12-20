@@ -216,6 +216,21 @@ services:
       # Same-origin не задевает: фронтенд и API отдаются с одного адреса, и
       # LAN-путь на 8731 для браузера тоже same-origin.
       CORS_ALLOW_ORIGIN: "https://ai.dda2543.ru"
+      # Ключи Open WebUI для внешних пользователей: пол на случай нового тома.
+      # Сам allow-list путей ключа и флаг включению ключей живут в БД внутри
+      # webui_data (правятся в Admin → Settings → Authentication), а эти переменные
+      # задают только дефолт, из которого Config берёт значение, когда строки в БД
+      # нет (config.py, DEFAULTS: auth.api_key.*). Без этой пары пересозданный том
+      # молча оставляет выпущенные ключи вовсе без ограничений: у
+      # ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS дефолт False.
+      # Разделитель списка — запятая, сверка префиксом (utils/auth.py,
+      # get_current_user_by_api_key), поэтому `/api/v1/messages` накрывает и
+      # /api/v1/messages/count_tokens. Ограничение глобальное и действует и на
+      # админские ключи.
+      # ENABLE_API_KEYS здесь не задан нарочно: на пустом томе ключи должны молча
+      # не работать (дефолт False), а не открыться с неполным списком путей.
+      ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS: "true"
+      API_KEYS_ALLOWED_ENDPOINTS: "/api/models,/api/chat/completions,/api/v1/messages"
       # Весь исходящий трафик — только через egress-proxy (whitelist+GET).
       HTTP_PROXY: http://egress-proxy:3128
       HTTPS_PROXY: http://egress-proxy:3128

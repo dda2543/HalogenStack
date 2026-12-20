@@ -682,7 +682,7 @@ stderr контейнера; тогда включать `SecAuditLog` и сра
 Одно правило в `config/caddy/Caddyfile.waf`, после `Include` CRS:
 
 ```
-SecRule REQUEST_URI "@rx ^/api/(chat|v1/chats)([/?]|$)" \
+SecRule REQUEST_URI "@rx ^/api/(chat|v1/chats|v1/messages)([/?]|$)" \
   "id:1000100,phase:1,pass,nolog,t:none,ctl:ruleEngine=DetectionOnly"
 ```
 
@@ -693,9 +693,12 @@ SecRule REQUEST_URI "@rx ^/api/(chat|v1/chats)([/?]|$)" \
 (`ctl:ruleRemoveById=930000-930999` и т. п.) оглушило бы и лог, и его пришлось бы
 перечислять заново на каждом апгрейде CRS.
 
-Захвачены оба пути, куда едет тело разговора: `/api/chat/*` (сам запрос —
-`completions`, `completed`, `actions`) и `/api/v1/chats/*` (сохранение разговора,
-там полный истории-JSON с тем же кодом). Вход, админка и загрузка файлов
+Захвачены все пути, куда едет тело разговора: `/api/chat/*` (сам запрос —
+`completions`, `completed`, `actions`), `/api/v1/chats/*` (сохранение разговора,
+там полный истории-JSON с тем же кодом) и — с 2026-12-20 — `/api/v1/messages*`
+(Anthropic-совместимый вход Open WebUI, куда ходят агентские клиенты внешних
+пользователей по своим ключам; суффикс `([/?]|$)` накрывает и
+`/api/v1/messages/count_tokens`). Вход, админка и загрузка файлов
 остаются строгими.
 
 Откуда механизм: собственный FTW-конфиг модуля (`/docs/coraza-caddy/ftw/Caddyfile`)

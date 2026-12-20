@@ -453,6 +453,12 @@ whitelist-list: ## активные записи whitelist
 PUBLIC_COMPOSE := -f compose.yaml -f compose.public.yaml
 PUBLIC_DOMAIN  ?= ai.dda2543.ru
 CERTS_DIR      ?= ./secrets/certs
+# Владелец раскладки сертификата — пользователь стека (rootless podman), а НЕ тот,
+# кто вводит sudo: выпуск обязан делать администратор хоста, а deploy-hook
+# исполняется от root и chown'ит каталог 0700. Прежний `$(shell id -un)` подставлял
+# запускающего — из сессии администратора сертификаты доставались ему, и rootless
+# waf их не прочитал бы (замер 2026-12-20, docs/admin-waf-preflight.md §10.2).
+CERT_OWNER     ?= halogen
 # Имя образа — то же, что `image:` у waf-firewall в compose.public.yaml.
 # Переменная, а не литерал в рецептах: харнесс make-dash-check.sh ищет
 # bashism по слову `local`, и тег `halogen-waf:local` попадался ему как builtin.
@@ -497,9 +503,9 @@ GUARD_CERTS = d="$(CERTS_DIR)"; for f in fullchain.pem privkey.pem; do if [ ! -r
 # Проверки: файл есть и root-owned (иначе «узкий» sudoers = root для владельца
 # файла), ни файл, ни его каталог не доступны на запись кому-либо кроме root, и
 # sudoers действительно разрешает команду без пароля. Последняя пропускается,
-# если `sudo -n -l` сам требует пароль — так выглядит интерактивный запуск от dda,
-# где NOPASSWD-строки halogen не касается.
-GUARD_CERT_RENEW_ROOT = f="$(CERT_RENEW_ROOT)"; if [ ! -x "$$f" ]; then echo "нет $$f — продлению нечем исполняться: make cert-renew-render, затем sudo install от dda (docs/admin-public.md §3.2)"; exit 1; fi; o=$$(stat -c %U "$$f" 2>/dev/null); if [ "$$o" != root ]; then echo "$$f принадлежит не root ($${o:-неизвестно}) — sudoers-правило эквивалентно root для того, кто правит файл"; exit 1; fi; for p in "$$f" "$$(dirname "$$f")"; do m=$$(stat -c %a "$$p" 2>/dev/null); case "$$m" in *[2367]) echo "$$p доступен на запись не только root (mode $$m) — а по sudoers владелец записи и есть root"; exit 1;; esac; done; if sudo -n -l >/dev/null 2>&1; then sudo -n -l 2>/dev/null | grep -qF "$$f" || { echo "в sudoers нет NOPASSWD-строки для $$f — cron упадёт в лог, а сертификат умрёт молча (срок 2027-03-20)"; exit 1; }; else echo "замок: sudo -n -l требует пароль, проверку sudoers пропускаю (из крона от halogen она обязательна)"; fi
+# если `sudo -n -l` сам требует пароль — так выглядит интерактивный запуск от
+# администратора хоста, где NOPASSWD-строки halogen не касается.
+GUARD_CERT_RENEW_ROOT = f="$(CERT_RENEW_ROOT)"; if [ ! -x "$$f" ]; then echo "нет $$f — продлению нечем исполняться: make cert-renew-render, затем sudo install от администратора хоста (docs/admin-public.md §3.2)"; exit 1; fi; o=$$(stat -c %U "$$f" 2>/dev/null); if [ "$$o" != root ]; then echo "$$f принадлежит не root ($${o:-неизвестно}) — sudoers-правило эквивалентно root для того, кто правит файл"; exit 1; fi; for p in "$$f" "$$(dirname "$$f")"; do m=$$(stat -c %a "$$p" 2>/dev/null); case "$$m" in *[2367]) echo "$$p доступен на запись не только root (mode $$m) — а по sudoers владелец записи и есть root"; exit 1;; esac; done; if sudo -n -l >/dev/null 2>&1; then sudo -n -l 2>/dev/null | grep -qF "$$f" || { echo "в sudoers нет NOPASSWD-строки для $$f — cron упадёт в лог, а сертификат умрёт молча (срок 2027-03-20)"; exit 1; }; else echo "замок: sudo -n -l требует пароль, проверку sudoers пропускаю (из крона от halogen она обязательна)"; fi
 
 .PHONY: waf-build waf-versions waf-validate waf-cert-selfsigned public-up public-down public-ps public-logs cert cert-renew cert-renew-render
 
@@ -543,10 +549,15 @@ public-logs: ## логи waf-firewall
 
 cert: ## make cert CERT_EMAIL=admin@... — выпуск сертификата (нужен DNS и свободный :80)
 	@test -n "$(CERT_EMAIL)" || { echo "использование: make cert CERT_EMAIL=admin@$(PUBLIC_DOMAIN)"; exit 1; }
+	# Владелец раскладки проверяется до обращения к LE: несуществующий пользователь
+	# дал бы chown -R с кодом 1 уже внутри hook'а, а сертификат к тому моменту
+	# выпущен (тот же класс отказа, что с пропавшим CERTBOT_DOMAIN).
+	@id -u $(CERT_OWNER) >/dev/null 2>&1 || { echo "пользователя $(CERT_OWNER) на хосте нет — раскладка досталась бы никому: CERT_OWNER=<пользователь стека>"; exit 1; }
 	@echo "Требования: DNS $(PUBLIC_DOMAIN) → IP сервера; порт 80 на хосте свободен (waf слушает 443)."
 	@echo "Сертификат поедет в $(abspath $(CERTS_DIR)); контейнер читает CERTS_DIR из .env/окружения — сверьте (см. комментарий у GUARD_CERTS)."
+	@echo "Владелец раскладки — $(CERT_OWNER) (переопределяется: make cert CERT_OWNER=...)."
 	sudo certbot certonly --standalone --agree-tos -m $(CERT_EMAIL) -d $(PUBLIC_DOMAIN) \
-	  --deploy-hook 'sh $(CURDIR)/scripts/cert-deploy.sh $(abspath $(CERTS_DIR)) $(shell id -un) $(PUBLIC_DOMAIN)'
+	  --deploy-hook 'sh $(CURDIR)/scripts/cert-deploy.sh $(abspath $(CERTS_DIR)) $(CERT_OWNER) $(PUBLIC_DOMAIN)'
 
 cert-renew: ## продлить сертификат (root-owned обёртка) и перезапустить waf
 	@$(GUARD_CERT_RENEW_ROOT)
@@ -573,7 +584,7 @@ cert-renew-render: ## собрать root-owned обёртку продлени�
 	if [ "$$left" != 0 ]; then echo "в шаблоне остались нераскрытые плейсхолдеры ($$left строк) — make cert-renew-render их не знает, обёртка была бы битой"; rm -f $$tmp; exit 1; fi; \
 	mv $$tmp $(CERT_RENEW_RENDERED); \
 	echo "готово: $(CERT_RENEW_RENDERED) — назначения $$dest, домен $$dom (в git не ездит)"; \
-	echo "установить от dda: sudo install -m 755 -o root -g root $(abspath $(CERT_RENEW_RENDERED)) $(CERT_RENEW_ROOT)"
+	echo "установить от администратора хоста: sudo install -m 755 -o root -g root $(abspath $(CERT_RENEW_RENDERED)) $(CERT_RENEW_ROOT)"
 
 # --- Фаза 3: мониторинг ------------------------------------------------------
 # Коллектор живёт на ЭТОМ хосте и поднимается тем же проектом, что и стек

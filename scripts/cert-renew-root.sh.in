@@ -5,7 +5,7 @@
 #   make cert-renew-render                                  # от halogen
 #   sudo install -m 755 -o root -g root \
 #     /home/halogen/HalogenStack/scripts/cert-renew-root.rendered.sh \
-#     /usr/local/sbin/halogen-cert-renew                    # от dda
+#     /usr/local/sbin/halogen-cert-renew          # от администратора хоста
 # и это ЕДИНСТВЕННАЯ команда, которую halogen имеет право исполнять от root
 # (sudoers, ровно нуль аргументов). Разбор и предпосылки — docs/admin-public.md §3.2.
 #

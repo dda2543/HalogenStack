@@ -587,7 +587,7 @@ PromQL как есть, кавычек не требуют; сквозь `remote
 | `node_thermal_zone_temp` | `/sys/class/thermal` | **хост** (наш `acpitz` — заглушка, §5.5) |
 | `node_network_*` | `/proc/net/dev` **и** `/sys/class/net` | **контейнер**: только `eth0` и `lo` (§10.13) |
 | `node_netstat_*`, `node_sockstat_*`, `node_nf_conntrack_*`, `node_softnet_*` | `/proc/net/*` | **контейнер**: `Tcp_CurrEstab = 1`, `TCP_inuse = 0`, `nf_conntrack_entries = 0` при живом стеке |
-| `node_uname_info` | `uname(2)` | **пополам**: `release`/`version`/`machine` — ядро хоста, а `nodename = 04d4b856abfe` — hostname контейнера, не `dda` |
+| `node_uname_info` | `uname(2)` | **пополам**: `release`/`version`/`machine` — ядро хоста, а `nodename = 04d4b856abfe` — hostname контейнера, а не хоста |
 | `node_filesystem_*` | `/proc/self/mountinfo` + `statfs` | **mount ns контейнера**: настоящие разделы видны через bind `/` и значения у них хостовые, но рядом едет мусор контейнера (`/etc/hostname`, `/etc/hosts`, `/etc/resolv.conf` как tmpfs) — фильтр по `mountpoint` обязателен (§10.10) |
 
 Практический вывод: для выводов о хосте не годятся все сетевые семейства,

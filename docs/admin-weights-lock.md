@@ -52,7 +52,7 @@ being reclaimable».
 
 | Проверка | Результат |
 |---|---|
-| `ulimit -H -l` (сессии `dda` и `halogen`) | `8192` KiB |
+| `ulimit -H -l` (сессии администратора хоста и `halogen`) | `8192` KiB |
 | `systemctl show -p DefaultLimitMEMLOCK` | `8388608` (8 MiB) |
 | `grep -R memlock /etc/security/limits.d/ /etc/systemd/system.conf /etc/systemd/system.conf.d/` | пусто — в `system.conf` строка закомментирована, значит это скомпилированный дефолт systemd |
 | `podman exec halogen-flash-server cat /proc/1/limits \| grep -i lock` | `Max locked memory 8388608 8388608 bytes` |
@@ -63,8 +63,9 @@ memlock=-1:-1` в compose обрезается до hard-лимита польз
 неудачу и работает разалоченным (`Mlocked ≈ 9 MiB` в отчёте диагностики — это и
 есть «разалочен»).
 
-Отдельно: контейнер виден только из сессии `halogen` (rootless), из-под `dda`
-`podman exec` отвечает `no such container`. Все проверки и `make` — из `halogen`.
+Отдельно: контейнер виден только из сессии `halogen` (rootless), из-под
+администратора хоста `podman exec` отвечает `no such container`. Все проверки и
+`make` — из `halogen`.
 
 ## 5. Порядок включения, если решение принято
 

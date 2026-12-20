@@ -161,33 +161,46 @@ WireGuard-адрес сервера.
 `docs/admin-public.md` §3 — иначе продление придёт в закрытый порт.
 
 ```routeros
-/system scheduler add name=acme-window interval=1d start-time=05:10:00 \
-    policy=read,test,write,policy comment="halogen: ACME window" \
-    on-event=":local d [/system clock get date]; :local dy [:pick \$d 4 6]; :if (\$dy=\"01\" || \$dy=\"15\") do={ /ip firewall nat enable [find comment=certbot-80]; :delay 900s; /ip firewall nat disable [find comment=certbot-80] }"
+/system scheduler add name=acme-window interval=1d start-time=05:10:00 policy=read,test,write,policy comment="halogen: ACME window" on-event=":local d [/system clock get date]; :local dy [:pick $d 8 10]; :if ($dy=\"01\" || $dy=\"15\") do={ /ip firewall nat enable [find comment=certbot-80]; :delay 900s; /ip firewall nat disable [find comment=certbot-80] }"
 
 # страховка: каждый день, без условий. Если роутер перезагрузился внутри окна
 # (между enable и :delay), правило закроется следующим заходом
-/system scheduler add name=acme-window-off interval=1d start-time=05:25:00 \
-    policy=read,test,write,policy comment="halogen: ACME safety close" \
-    on-event="/ip firewall nat disable [find comment=certbot-80]"
+/system scheduler add name=acme-window-off interval=1d start-time=05:25:00 policy=read,test,write,policy comment="halogen: ACME safety close" on-event="/ip firewall nat disable [find comment=certbot-80]"
 ```
 
-**Как здесь режется дата — и почему не как в первом варианте.** Свойства
+**Как режется дата — и почему это сверяют до ввода, а не после.** Свойства
 `date-format` в `/system clock` на этом роутере **нет**: замер 2026-12-20 —
 `/system clock set` предлагает только `date`, `time`, `time-zone-autodetect` и
-`time-zone-name`. Формат фиксированный, `mmm/dd/yyyy`, то есть
-`/system clock get date` → `dec/20/2026`, и `[:pick $d 5 7]` возвращает не
-месяц, а день (символы 5–6 — это `20`), а `[:pick $d 8 10]` — две цифры года.
-День лежит в `[:pick $d 4 6]` и он с ведущим нулём (признак: `start-date`
-печатается как `jan/01/1970`); месяц — в `[:pick $d 0 3]`, если он когда-нибудь
-понадобится. Ошибка в индексах здесь молчаливая: условие просто никогда не
-истина, правило не открывается, ошибок нет.
+`time-zone-name`. Но из отсутствия `date-format` **не** следует `mmm/dd/yyyy`:
+здесь дата в ISO, `/system clock get date` → `2026-12-20`; тот же замер —
+`/system scheduler print detail` печатает `start-date=2026-06-07` и
+`next-run=2026-12-21 04:00:00`. Значит **день лежит в `[:pick $d 8 10]`**,
+месяц — в `[:pick $d 5 7]`. Прежняя версия этого раздела утверждала обратное
+(`mmm/dd/yyyy`, день в `4 6`) — при таком индексе условие дня не истина
+никогда: правило не открывается, ошибок нет, в логе пусто.
+
+Формат сверяют перед вводом, одной командой (день берут такой, в котором оба
+варианта читаются однозначно и не совпадают):
+
+```routeros
+:put [:pick [/system clock get date] 4 6]
+```
+
+`-1` → ISO, день в `8 10` — наш случай, замер 2026-12-20 (там же `8 10` → `20`
+и `5 7` → `12`). Двузначное число → `mmm/dd/yyyy`, день в `4 6`, и листинг
+выше правят под него.
+
+**Листинг выше — по одной команде на строку, и это не косметика.**
+Интерактивный терминал RouterOS не продолжает команду через `\`, а `\$d`
+вместо `$d` ломает подстановку переменной: обе мины были в первой версии
+листинга, и с любой из них команда не копируется в терминал.
 
 Что ещё проверить на живом роутере (всё три — про то, что планировщик не
 отвечает в терминал):
 
-1. **Имена свойств.** `start-time` — как в v7; в v6 время старта называется
-   `time-to-start`. Смотреть `/system scheduler print detail`.
+1. **Имена свойств.** На этом роутере v7 — `start-time` и `start-date` (замер
+   2026-12-20); в v6 время старта называется `time-to-start`. Смотреть
+   `/system scheduler print detail`.
 2. **`policy`.** `enable`/`disable` правила firewall требует `write` в `policy`
    задачи; без него скрипт пишет «package requires write access» в `/log`, а не
    в терминал.

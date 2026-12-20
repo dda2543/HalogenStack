@@ -15,11 +15,11 @@
 # `up{cluster="halogen"}` в приёмнике пуст. Прежняя формулировка «Prometheus
 # раскрывает `$VAR` сам, адрес приходит окружением контейнера» была неверна и снята.
 #
-# Что подставляет рендер: `$LAN_IP`, `$MON_PUSH_URL`, `$MON_PUSH_USER`,
-# `$MON_PUSH_PASS` — все из `.env` (или из окружения, порядок тот же, что в
-# GUARD_*). Если в шаблоне появится новый `$VAR`, а подстановки для него не будет,
-# `mon-render` упадёт, а не отдаст битый конфиг. Разбор — docs/admin-monitoring.md
-# п. 6.
+# Что подставляет рендер: `$LAN_IP`, `$PUBLIC_BIND_IP`, `$MON_PUSH_URL`,
+# `$MON_PUSH_USER`, `$MON_PUSH_PASS` — все из `.env` (или из окружения, порядок
+# тот же, что в GUARD_*). Если в шаблоне появится новый `$VAR`, а подстановки для
+# него не будет, `mon-render` упадёт, а не отдаст битый конфиг. Разбор —
+# docs/admin-monitoring.md п. 6.
 
 global:
   scrape_interval: 30s
@@ -76,12 +76,13 @@ scrape_configs:
     static_configs:
       - targets: ["mon-node-exporter:9100"]
 
-  # Пробуем то, что и так слушает: LAN/WG-адрес хоста (8731 от reverse-proxy и
-  # 443 от waf). Новых слушателей это не добавляет — blackbox сидит в сети
-  # `monitoring` и ходит на адрес хоста как обычный клиент.
-  # Цель берётся из $LAN_IP: с 2026-12-10 это туннельный адрес WG, и в репозиторий
-  # он не пишется (CLAUDE.md §8). Схема http/https обязательна: без неё blackbox
-  # сам подставляет http:// и проба 443 ушла бы plaintext'ом.
+  # Пробуем то, что и так слушает: адрес хоста (8731 от reverse-proxy и 443 от
+  # waf). Новых слушателей это не добавляет — blackbox сидит в сети `monitoring`
+  # и ходит на адрес хоста как обычный клиент.
+  # Цель этого джоба берётся из $LAN_IP: с 2026-12-10 это туннельный адрес WG, и
+  # в репозиторий он не пишется (CLAUDE.md §8). У публичной пробы ниже — свой
+  # адрес, $PUBLIC_BIND_IP. Схема http/https обязательна: без неё blackbox сам
+  # подставляет http:// и проба 443 ушла бы plaintext'ом.
   # Разбор «какой именно probe_* означает что» — docs/admin-monitoring.md §4.
   - job_name: blackbox-lan
     metrics_path: /probe
@@ -100,12 +101,18 @@ scrape_configs:
   # Публичный путь (waf → web-ui). Отдельный модуль, потому что публичный Host
   # задаётся в blackbox.yml: с ним Caddy выбирает правильный handle, а при
   # self-signed сертификате предполёта проверка цепи выключена там же.
+  #
+  # Цель берётся из $PUBLIC_BIND_IP, а НЕ из $LAN_IP (добавлено 2026-12-20, перед
+  # открытием WAN). До переезда они совпадали оба на 10.80.0.1, и проба работала
+  # по совпадению: waf публикует 443 именно на PUBLIC_BIND_IP. Как только тот
+  # уедет на адрес VLAN 20, проба по LAN_IP стала бы красной ровно в момент
+  # переезда — и это неотличимо от настоящей аварии публичного входа.
   - job_name: blackbox-public
     metrics_path: /probe
     params:
       module: [https_2xx_public]
     static_configs:
-      - targets: ["https://$LAN_IP:443/"]
+      - targets: ["https://$PUBLIC_BIND_IP:443/"]
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target

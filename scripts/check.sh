@@ -555,11 +555,13 @@ sec_B() {
 
   # слушатели на хосте
   if command -v ss >/dev/null 2>&1; then
-    local addrs on8731="" bad="" a host ok
+    local addrs on8731="" on443="" bad="" pub a host ok
     addrs=$(ss -ltnH 2>/dev/null | awk '{print $4}')
+    pub=$(cfg_get PUBLIC_BIND_IP)
     for a in $addrs; do
       case "$a" in
         *:8731) on8731="$on8731 $a" ;;
+        *:443)  on443="$on443 $a" ;;
         *:8080|*:3128|*:9000) bad="$bad $a" ;;
       esac
     done
@@ -576,6 +578,26 @@ sec_B() {
     fi
     if [ -z "$bad" ]; then pass "наружу не светятся 8080/3128/9000"
     else fail "на хосте слушают порты, которых быть не должно:$bad"; fi
+
+    # 443 waf обязан слушать РОВНО PUBLIC_BIND_IP (чек-лист §E.2, добавлено
+    # 2026-12-20 перед открытием WAN). GUARD_PUBLIC_BIND_IP в Makefile не
+    # пропускает пустое значение, но фактический bind не видит: сюда попадает и
+    # 0.0.0.0 (стек подняли в обход make), и залипший прежний адрес после отката
+    # предполёта, и «переехали PUBLIC_BIND_IP, а waf не пересоздали».
+    if [ -z "$on443" ]; then
+      if [ "$(container_state halogen-waf)" = "running" ]; then
+        fail "halogen-waf поднят, но 443 на хосте не слушает"
+      else
+        skip "443 не слушает, halogen-waf не поднят — публичный вход проверять не на чём"
+      fi
+    elif [ -z "$pub" ]; then
+      fail "443 слушает$on443, а PUBLIC_BIND_IP не задан — 443 опубликован на всех адресах"
+    else
+      ok=1
+      for a in $on443; do [ "${a%:443}" = "$pub" ] || ok=0; done
+      if [ "$ok" = 1 ]; then pass "443 слушает только$on443 (= PUBLIC_BIND_IP)"
+      else fail "443 слушает не только PUBLIC_BIND_IP ($pub):$on443"; fi
+    fi
   else
     skip "нет ss — проверку слушателей пропустить"
   fi

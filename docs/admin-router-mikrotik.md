@@ -154,35 +154,48 @@ WireGuard-адрес сервера.
 Сервер в 05:12 тех же дней запускает `make cert-renew`; сам `certbot renew` в
 лишние окна завершается молча, ничего не продлевая.
 
+Окно задают **две задачи планировщика**. Первая каждый день проверяет число и в
+нужный день открывает :80, сама ждёт 15 минут и закрывает (`:delay` в одном
+скрипте, чтобы окно не могло остаться шире задуманного); вторая страхует раз в
+сутки. Условие дня обязано совпадать с серверным cron `12 5 1,15 * *` из
+`docs/admin-public.md` §3 — иначе продление придёт в закрытый порт.
+
 ```routeros
-/system clock set date-format=yyyy-mm-dd
+/system scheduler add name=acme-window interval=1d start-time=05:10:00 \
+    policy=read,test,write,policy comment="halogen: ACME window" \
+    on-event=":local d [/system clock get date]; :local dy [:pick \$d 4 6]; :if (\$dy=\"01\" || \$dy=\"15\") do={ /ip firewall nat enable [find comment=certbot-80]; :delay 900s; /ip firewall nat disable [find comment=certbot-80] }"
 
-/system scheduler add name=open-80 interval=1d start-time=05:10:00 \
-    policy=read,test,write,policy comment="halogen: ACME window on" \
-    on-event=":local d [/system clock get date]; :local dy [:pick \$d 8 10]; :if (\$dy=\"01\" || \$dy=\"15\") do={ /ip firewall nat enable [find comment=certbot-80] }"
-
-# выключение — БЕЗ условия и каждый день: если роутер перезагрузился внутри
-# окна, правило закроется следующим заходом, а не останется открытым
-/system scheduler add name=close-80 interval=1d start-time=05:25:00 \
-    policy=read,test,write,policy comment="halogen: ACME window off" \
+# страховка: каждый день, без условий. Если роутер перезагрузился внутри окна
+# (между enable и :delay), правило закроется следующим заходом
+/system scheduler add name=acme-window-off interval=1d start-time=05:25:00 \
+    policy=read,test,write,policy comment="halogen: ACME safety close" \
     on-event="/ip firewall nat disable [find comment=certbot-80]"
 ```
 
-Три вещи, без которых листинг молча не работает (все три — про то, что
-планировщик не отвечает в терминал):
+**Как здесь режется дата — и почему не как в первом варианте.** Свойства
+`date-format` в `/system clock` на этом роутере **нет**: замер 2026-12-20 —
+`/system clock set` предлагает только `date`, `time`, `time-zone-autodetect` и
+`time-zone-name`. Формат фиксированный, `mmm/dd/yyyy`, то есть
+`/system clock get date` → `dec/20/2026`, и `[:pick $d 5 7]` возвращает не
+месяц, а день (символы 5–6 — это `20`), а `[:pick $d 8 10]` — две цифры года.
+День лежит в `[:pick $d 4 6]` и он с ведущим нулём (признак: `start-date`
+печатается как `jan/01/1970`); месяц — в `[:pick $d 0 3]`, если он когда-нибудь
+понадобится. Ошибка в индексах здесь молчаливая: условие просто никогда не
+истина, правило не открывается, ошибок нет.
 
-1. **`date-format`.** Дата режется `[:pick]`-ом по позициям и прав только при
-   `yyyy-mm-dd`. В дефолте (`mm.dd.yyyy`) `$d` = `12.20.2026`, «месяцем»
-   оказывается день, условие не исти никогда — правило просто никогда не
-   откроется, ошибок не будет. Проверить: `/system clock get date` →
-   `2026-12-20`.
-2. **`policy` планировщика.** `enable`/`disable` правила firewall требует
-   `write` в `policy` задачи; без него скрипт пишет «package requires write
-   access» в `/log`, а не в терминал.
-3. **Прогон вручную.** `/system scheduler run open-80` (в день, когда условие
-   истинно, либо временно убрав условие) → `/ip firewall nat print where
-   comment=certbot-80` → `disabled=no`, затем `run close-80` → `disabled=yes`;
-   ошибки — в `/log print`.
+Что ещё проверить на живом роутере (всё три — про то, что планировщик не
+отвечает в терминал):
+
+1. **Имена свойств.** `start-time` — как в v7; в v6 время старта называется
+   `time-to-start`. Смотреть `/system scheduler print detail`.
+2. **`policy`.** `enable`/`disable` правила firewall требует `write` в `policy`
+   задачи; без него скрипт пишет «package requires write access» в `/log`, а не
+   в терминал.
+3. **Прогон вручную.** `/system scheduler run acme-window` срабатывает только в
+   день 01 или 15, поэтому для проверки условие временно убирают: правило должно
+   стать `disabled=no`, через 15 минут — снова `disabled=yes`. Смотреть
+   `/ip firewall nat print where comment=certbot-80` и `/log print`.
+   Отдельно сверить, что `run acme-window-off` выключает правило сразу.
 
 Окно 15 минут (05:10 → 05:25) при продлении в 05:12 — запас на расхождение
 часов роутера и сервера: оба должны быть на NTP, проверка —

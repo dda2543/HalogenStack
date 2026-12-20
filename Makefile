@@ -401,8 +401,13 @@ key-rotate: ## make key-rotate NAME=agent1 (перевыпустить знач�
 	mv $(KEYS).tmp $(KEYS) && chmod 600 $(KEYS); \
 	echo "Ключ '$(NAME)' перевыпущен (показывается один раз): $$KEY"
 
+# `key-rm` сверяет имя до удаления (добавлено 2026-12-20). `grep -v` не находит
+# совпадений и для несуществующего имени, поэтому прежний рецепт печатал «удалён»
+# в любом случае: опечатка в NAME оставляла ключ живым и отзыв не наступал.
+# Та же грабля, что была у whitelist-add (комментарий у guard'ов whitelist).
 key-rm: ## make key-rm NAME=agent1
 	@test -n "$(NAME)" || { echo "использование: make key-rm NAME=<имя>"; exit 1; }
+	@grep -q '^$(NAME):' $(KEYS) 2>/dev/null || { echo "ключа '$(NAME)' нет в $(KEYS) — удалять нечего; сейчас: $$(grep -v '^#' $(KEYS) 2>/dev/null | cut -d: -f1 | tr '\n' ' ')"; exit 1; }
 	@grep -v '^$(NAME):' $(KEYS) > $(KEYS).tmp && mv $(KEYS).tmp $(KEYS)
 	@echo "Ключ '$(NAME)' удалён (отзыв действует после перечитывания auth-provider)"
 

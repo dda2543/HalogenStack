@@ -8,125 +8,248 @@
 ' При расхождении правит оба места за одну правку; канон фактов — architecture.md
 ' (и compose.yaml / compose.public.yaml / compose.monitoring.yaml / config/caddy/*).
 '
+' СЕМАНТИКА ЦВЕТА (легенда продублирована в каждой схеме):
+'   синий    — публичный вход (443, waf) и всё, что про мониторинг
+'   зелёный  — доверенный внутренний контур и WG-трафик агентов
+'   янтарный — контролируемый выход (egress) и локальные артефакты (keys.acl,
+'              textfile-каталог)
+'   красный  — запрещённый маршрут (containment на роутере), всегда пунктир
+'   slate    — нейтральный фон: хост, роутер, подписи
+'
+' ПРИЁМЫ, которые здесь применены специально:
+'   1. Внутри HOST три пакета (Edge / Internal / Egress) — иначе Graphviz при
+'      `left to right direction` перемешивает waf со squid и конвейер трафика
+'      перестаёт читаться слева направо.
+'   2. «Интернет» разбит на два облака (вход и выход). Один узел «интернет»
+'      даёт цикл IN -> ... -> OUT -> IN, и ранжирование LR на нём ломается:
+'      waf и squid уезжают на один ранг.
+'   3. Жирный — имя сервиса, курсив — сетевой нюанс, <size:10> — второстепенное.
+'
 ' Адреса обезличены (§8): плейсхолдеры записаны квадратными скобками —
 ' [LAN_IP] и [PUBLIC_BIND_IP], потому что угловые скобки PlantUML разбирает
 ' как теги разметки.
 '
 ' Рендер (нужны java и graphviz, в контейнере агента их нет):
-'   plantuml -tpng docs/architecture.puml      # два файла: halogen-stack.png,
-'                                              # halogen-metrics.png
-'   plantuml -tsvg docs/architecture.puml
-' Без graphviz (layout по умолчанию, вложенность контейнеров хуже):
-'   plantuml -tpng -tpng docs/architecture.puml
+'   plantuml -tpng docs/architecture.puml      # halogen-stack.png, halogen-metrics.png
+'   plantuml -tsvg docs/architecture.puml      # для печати — вектор
 ' Либо сервер рендера через HTTP_PROXY (см. /docs/CLAUDE.md §3 про прокси).
 
 @startuml halogen-stack
 title halogen-stack — схема (docs/architecture.md §1)
+
 left to right direction
 
 skinparam shadowing false
+skinparam roundCorner 10
+skinparam nodesep 45
+skinparam ranksep 75
 skinparam defaultFontSize 12
-skinparam ArrowColor #4D4D4D
+skinparam FontColor #1E293B
+skinparam TitleFontSize 18
+skinparam TitleFontColor #0F172A
+skinparam ArrowColor #64748B
 skinparam ArrowFontSize 11
+skinparam ArrowFontColor #475569
+skinparam componentStyle rectangle
+skinparam packageStyle rectangle
+skinparam package {
+  BorderColor #94A3B8
+  FontColor #334155
+  FontSize 13
+}
+skinparam component {
+  BackgroundColor #FFFFFF
+  BorderColor #64748B
+}
+skinparam node {
+  BackgroundColor #F8FAFC
+  BorderColor #94A3B8
+}
+skinparam cloud {
+  BackgroundColor #F1F5F9
+  BorderColor #94A3B8
+}
+skinparam artifact {
+  BackgroundColor #FEF3C7
+  BorderColor #B45309
+}
+skinparam agent {
+  BackgroundColor #D1FAE5
+  BorderColor #059669
+}
 skinparam note {
-  BackgroundColor #FFFDE7
-  BorderColor #B5A642
+  BackgroundColor #F8FAFC
+  BorderColor #CBD5E1
+  FontColor #334155
 }
 
-cloud "интернет" as INET #EFEFEF
-agent "агенты: 3 ноутбука\n(персональные ключи)" as AG #DDEBF7
-node "роутер MikroTik\nVLAN 20 = 10.20.0.0/24\ndst-nat 443 (окно :80 для ACME)\ninput: drop in-interface=ether1-WAN1" as ROUTER #F5F5F5
+cloud "**интернет — вход**\n//443/tcp, TLS ai.dda2543.ru//" as INET_IN #DBEAFE
+cloud "**интернет — выход**\n//только whitelist, метод GET//" as INET_OUT #FEF3C7
+agent "**агенты: 3 ноутбука**\n//персональные ключи//" as AGENTS
+node "**роутер MikroTik**\n//VLAN 20 = 10.20.0.0/24//" as ROUTER #F1F5F9
+node "**основная LAN**\n<size:10>//сервер в неё не ходит//</size>" as LAN #F8FAFC
 
-node "Хост стека — Ubuntu, podman rootless\n(uid 0 контейнера = uid halogen)" as HOST #FBFBF9 {
-  component "waf-firewall\nCaddy 2.11.9 + Coraza, CRS v4.25.0\nсеть public\nпорт хоста [PUBLIC_BIND_IP]:443 -> 8443" as WAF
-  component "reverse-proxy (Caddy 2.11.9)\nсети public + internal\nпорт хоста [LAN_IP]:8731 -> 8080" as RP
-  component "internal-auth-provider (node)\nсеть internal, :9000\nпортов на хосте нет" as AUTH
-  component "halogen-flash-server 0.21.0\nсеть internal, :8731\nGPU-проброс + ipc: host" as HALO
-  component "web-ui (Open WebUI v0.12.4)\nсети internal + egress, :8080\nOFFLINE_MODE=true" as WEB
-  component "egress-proxy (squid 6.6)\nсети egress + wan, :3128" as SQUID
-  artifact "keys.acl на хосте (0600)\n4 ключа, перечитывание по mtime" as KEYS #FFF7E0
+node "**Хост стека** — Ubuntu, podman rootless\n<size:10>//uid 0 контейнера = uid halogen, не root хоста//</size>" as HOST #F8FAFC {
+
+  package "Edge / Вход" as EDGE #EFF6FF {
+    component "**waf-firewall**\nCaddy 2.11.9 + Coraza, CRS v4.25.0\n//сеть public//\nпорт хоста [PUBLIC_BIND_IP]:443 → 8443" as WAF #DBEAFE
+    component "**reverse-proxy** (Caddy 2.11.9)\n//сети public + internal//\nпорт хоста [LAN_IP]:8731 → 8080\n<size:10>//единственная точка входа к LLM API//</size>" as RP #DBEAFE
+  }
+
+  package "Internal / доверенный контур" as INT #ECFDF5 {
+    component "**internal-auth-provider** (node)\n//сеть internal, :9000//\nпортов на хосте нет" as AUTH #D1FAE5
+    component "**halogen-flash-server** 0.21.0\n//сеть internal, :8731//\nGPU-проброс + ipc: host" as HALO #D1FAE5
+    component "**web-ui** (Open WebUI v0.12.4)\n//сети internal + egress, :8080//\n<size:10>//OFFLINE_MODE=true, сервисный ключ//</size>" as WEB #D1FAE5
+    artifact "**keys.acl**\n4 ключа, 0600\n<size:10>//файл хоста, перечитывание по mtime//</size>" as KEYS
+  }
+
+  package "Egress / Выход" as EGR #FFFBEB {
+    component "**egress-proxy** (squid 6.6)\n//сети egress + wan, :3128//\n<size:10>//whitelist доменов + allowlist Content-Type//</size>" as SQUID #FDE68A
+  }
 }
 
-INET --> WAF : 443/tcp, TLS ai.dda2543.ru\n(через dst-nat роутера)
-ROUTER ..> HOST : containment «сервер -> LAN»\nзапрещён
-AG --> RP : WG-туннель на [LAN_IP]:8731\n/v1/* + Authorization: Bearer
-WAF --> RP : reverse_proxy — только web-ui
-RP <--> AUTH : forward-auth на каждый /v1-запрос
-RP --> HALO : /v1* и /healthz — после 200 от auth
-RP --> WEB : catch-all: всё кроме /v1* и /healthz
-WEB --> RP : web-ui -> LLM, сервисный ключ
-WEB --> SQUID : HTTP_PROXY=egress-proxy:3128
-SQUID --> INET : whitelist доменов, метод GET,\nallowlist Content-Type
-AUTH ..> KEYS : читает только он
+' --- публичный путь (синий) ---
+INET_IN -[#2563EB]-> ROUTER : 443/tcp\n<size:10>//dst-nat на VLAN 20; окно :80 по расписанию для ACME//</size>
+ROUTER -[#2563EB]-> WAF
+WAF -[#2563EB]-> RP : //reverse_proxy — только web-ui//
 
-note right of WAF
-  Публичный Host -> 403 на /v1* и /healthz
-  (матчер @public_halogen): API и версия
-  движка наружу не читаются.
-  Тело чата (/api/chat/*, /api/v1/chats/*,
-  /api/v1/messages*) — DetectionOnly.
+' --- путь агентов (зелёный) ---
+AGENTS -[#059669]-> RP : **WG-туннель** на [LAN_IP]:8731\n<size:10>//Authorization: Bearer [персональный ключ]//</size>
+
+' --- внутренний контур (зелёный) и forward-auth (тёмно-синий) ---
+RP -[#1D4ED8]-> AUTH : **forward-auth** на каждый /v1-запрос
+AUTH -[#94A3B8]-> RP : //200 — ключ в keys.acl / 403//
+RP -[#059669]-> HALO : /v1* и /healthz\n<size:10>//только после 200 от auth-provider//</size>
+RP -[#059669]-> WEB : //catch-all: всё кроме /v1* и /healthz//
+WEB -[#059669]-> RP : web-ui → LLM, //сервисный ключ//
+AUTH -[#B45309,dotted]-> KEYS : //читает только он//
+
+' --- контролируемый выход (янтарный) ---
+WEB -[#D97706]-> SQUID : **HTTP_PROXY**=egress-proxy:3128
+SQUID -[#D97706]-> INET_OUT : GET по whitelist, //медиа режется по Content-Type// <size:10>//(эвристика)//</size>
+
+' --- запрещённое (красный пунктир) ---
+HOST -[#DC2626,dotted]-> LAN : **containment: запрещено**\n<size:10>//drop in-interface=ether1-WAN1 на input + forward-правила//</size>
+
+note top of WAF
+  **Публичный Host → 403** на /v1* и /healthz
+  (матчер @public_halogen) — API и версия движка
+  наружу не читаются.
+  //Тело чата выведено в DetectionOnly// — иначе
+  штатные сообщения с кодом и base64 набирают
+  критические правила CRS.
+  <size:10>//пути: /api/chat/*, /api/v1/chats/*,//</size>
+  <size:10>//и /api/v1/messages*//</size>
 end note
 
 note bottom of HOST
-  Пробросов на хост ровно два: [LAN_IP]:8731
+  **Пробросов на хост ровно два:** [LAN_IP]:8731
   и [PUBLIC_BIND_IP]:443.
-  Наружу имеют маршрут только egress-proxy,
-  mon-collector и mon-blackbox; остальные —
-  в podman-сетях без шлюза.
-  Ключей у halogen нет (HALOGEN_API_KEY — roadmap),
-  защита движка сетевая: его спрашивает только
-  reverse-proxy.
+  //Наружу имеют маршрут только egress-proxy,//
+  //mon-collector и mon-blackbox// — остальные
+  сидят в podman-сетях без шлюза.
+  <size:10>//у halogen своего ключа нет (roadmap),//</size>
+  <size:10>//его спрашивает только reverse-proxy//</size>
 end note
+
+legend bottom
+|= цвет |= что означает |
+|<#DBEAFE> **синий** | публичный вход (443, waf) и мониторинг |
+|<#D1FAE5> **зелёный** | доверенный контур и WG-трафик агентов |
+|<#FEF3C7> **янтарный** | контролируемый выход и локальные артефакты |
+|<#FECACA> **красный пунктир** | запрещённый containment-маршрут |
+endlegend
 @enduml
 
 
 @startuml halogen-metrics
 title halogen-stack — метрики: push на чужой приёмник (docs/architecture.md §6)
+
 left to right direction
 
 skinparam shadowing false
+skinparam roundCorner 10
+skinparam nodesep 45
+skinparam ranksep 75
 skinparam defaultFontSize 12
-skinparam ArrowColor #4D4D4D
+skinparam FontColor #1E293B
+skinparam TitleFontSize 18
+skinparam TitleFontColor #0F172A
+skinparam ArrowColor #64748B
 skinparam ArrowFontSize 11
+skinparam ArrowFontColor #475569
+skinparam componentStyle rectangle
+skinparam packageStyle rectangle
 skinparam frame {
-  BorderColor #6B6B6B
+  BorderColor #94A3B8
+  FontColor #334155
+  FontSize 13
+}
+skinparam component {
+  BackgroundColor #FFFFFF
+  BorderColor #64748B
+}
+skinparam node {
+  BackgroundColor #F8FAFC
+  BorderColor #94A3B8
+}
+skinparam cloud {
+  BackgroundColor #F1F5F9
+  BorderColor #94A3B8
+}
+skinparam database {
+  BackgroundColor #DBEAFE
+  BorderColor #1D4ED8
+}
+skinparam artifact {
+  BackgroundColor #FEF3C7
+  BorderColor #B45309
 }
 skinparam note {
-  BackgroundColor #FFFDE7
-  BorderColor #B5A642
+  BackgroundColor #F8FAFC
+  BorderColor #CBD5E1
+  FontColor #334155
 }
 
-frame "podman-сеть internal (без шлюза)" as NINT #EEF3F8 {
-  component "halogen-flash-server :8731\n/metrics" as HALO
-  component "internal-auth-provider :9000\nhalogen_authz_*" as AUTH
-  component "mon-node-exporter v1.13.1 :9100\n/ -> /host:ro,rslave" as NODE
+frame "podman-сеть **internal** (без шлюза)" as NINT #ECFDF5 {
+  component "**halogen-flash-server** :8731\n//цель `halogen` — /metrics//" as HALO #D1FAE5
+  component "**internal-auth-provider** :9000\n//цель `auth` — halogen_authz_*//" as AUTH #D1FAE5
+  component "**mon-node-exporter** v1.13.1 :9100\n//цель `node`//\n<size:10>//том / -> /host:ro,rslave//</size>" as NODE #D1FAE5
+  artifact "**textfile-каталог**\nGPU, контейнеры, датчики,\nhalogen_net_*, WG-хендшейки" as TXT
 }
 
-frame "podman-сеть monitoring (со шлюзом)" as NMON #EEF3F8 {
-  component "mon-collector (prometheus v3.17.0)\nцели: halogen, auth, node,\nblackbox-lan, blackbox-public, self\n9090 наружу не публикуется" as COLL
-  component "mon-blackbox v0.30.0\nмодули tcp_connect + http\n(cap_drop ALL, ICMP нет)" as BB
+frame "podman-сеть **monitoring** (со шлюзом)" as NMON #EFF6FF {
+  component "**mon-collector** (prometheus v3.17.0)\n//цели: halogen, auth, node, blackbox-*, self//\n<size:10>//9090 наружу не публикуется//</size>" as COLL #DBEAFE
+  component "**mon-blackbox** v0.30.0\n//модули tcp_connect + http//\n<size:10>//cap_drop ALL, ICMP нет — не нужен CAP_NET_RAW//</size>" as BB #DBEAFE
 }
 
-node "адреса хоста\nwg0 [LAN_IP] · VLAN 20 [PUBLIC_BIND_IP]" as HOSTADDR #FBFBF9
-node "хост: root-крон" as CRON #F5F5F5
-artifact "textfile-каталог\nGPU, контейнеры, датчики,\nhalogen_net_*, WG-хендшейки" as TXT #FFF7E0
-cloud "monitoring.dda.srv (чужой)\nVictoriaMetrics :8428\n/api/v1/write -> Grafana" as VM #EFEFEF
+node "**адреса хоста**\nwg0 [LAN_IP] · VLAN 20 [PUBLIC_BIND_IP]" as HOSTADDR #F1F5F9
+node "**хост: root-крон**\n<size:10>//не флаги node-exporter — решение человека//</size>" as CRON #F8FAFC
+cloud "**monitoring.dda.srv** (чужой)\nVictoriaMetrics :8428\n//remote_write -> их Grafana//" as VM #DBEAFE
 
-COLL --> HALO : scrape
-COLL --> AUTH : scrape
-COLL --> NODE : scrape
-COLL --> BB : scrape
-BB --> HOSTADDR : пробы [LAN_IP]:8731\nи [PUBLIC_BIND_IP]:443
-COLL --> VM : remote_write (единственный\nпуть наружу у коллектора)
-CRON ..> TXT : пишет
-TXT ..> NODE : node_exporter подхватывает\nбез рестарта
+COLL -[#2563EB]-> HALO : //scrape//
+COLL -[#2563EB]-> AUTH : //scrape//
+COLL -[#2563EB]-> NODE : //scrape//
+COLL -[#2563EB]-> BB : //scrape//
+BB -[#2563EB]-> HOSTADDR : //пробы на адреса хоста//
+COLL -[#1D4ED8,bold]-> VM : **remote_write**\n<size:10>//единственный путь наружу у коллектора//</size>
+CRON -[#B45309,dotted]-> TXT : //пишет//
+TXT -[#B45309,dotted]-> NODE : //node_exporter подхватывает без рестарта//
 
 note bottom of NMON
-  Входящих слушателей не добавлено: скрейк —
-  это входящее соединение, поэтому коллектор
-  ходит в сети сам и толкает данные наружу.
-  external_labels.cluster = halogen.
-  Конфиг рендерит make mon-render
-  (prometheus.rendered.yml, вне git).
+  **Push, а не pull:** скрейк — это входящее
+  соединение, а входящих слушателей не добавлено
+  (их ровно два, §3). Поэтому коллектор ходит в
+  сети сам и сам толкает данные наружу.
+  <size:10>//external_labels.cluster = halogen//</size>
+  <size:10>//конфиг рендерит make mon-render,//</size>
+  <size:10>//prometheus.rendered.yml вне git//</size>
 end note
+
+legend bottom
+|= цвет |= что означает |
+|<#DBEAFE> **синий** | мониторинг: скрейк и remote_write |
+|<#D1FAE5> **зелёный** | цели скрейка во внутреннем контуре |
+|<#FEF3C7> **янтарный пунктир** | локальные артефакты (textfile) |
+endlegend
 @enduml

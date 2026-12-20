@@ -897,9 +897,11 @@ FAIL'ами, инверсия проверок RAM-only → дисковый к�
       и хостовый nft-лог (`docs/admin-public.md` §4) печатает `SRC=<внешний-IP>`.
       MFA в Open WebUI при этом выключен: его лимитер привязан к IP.
 - [ ] роутер наружу молчит, кроме проброшенного 443 (`docs/admin-router-mikrotik.md`
-      §4a): снаружи `dig +time=3 +tries=1 @<PUBLIC_IP> ai.dda2543.ru`,
-      `nc -vz <PUBLIC_IP> 8291` и `curl -m5 http://<PUBLIC_IP>/` → **таймаут**, при
-      этом `nc -vz <PUBLIC_IP> 443` → `refused` (dst-nat и forward живы). Резолвер
+      §4a). Доказательство — на роутере, а не снаружи: `/ip firewall filter print
+      stats where chain=input` → счётчик правила `halogen: drop input from WAN`
+      растёт, у правил 21/22 (лист `WAN`) нули. Наружные `dig @<PUBLIC_IP>`,
+      `nc -vz <PUBLIC_IP> 8291` — только с точкой вне оператора: его DPI режет
+      произвольные порты, и таймаут ничего не доказывает. Резолвер
       `allow-remote-requests=yes` глобально не трогать: через роутер резолвит весь
       LAN, включая наши статики.
 - [ ] окно продления (`docs/admin-router-mikrotik.md` §4b) живёт в обе стороны:

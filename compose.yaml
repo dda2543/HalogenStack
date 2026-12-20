@@ -237,10 +237,14 @@ services:
     # покое этого не подтверждает: `time podman stop halogen-egress-proxy` =
     # 10,2 с и `StopSignal SIGINT failed to stop container … resorting to
     # SIGKILL`; то же самое дважды за 19.12. Цена — ~10 с на каждое снятие стека.
-    # Гипотеза, почему сигнал не доходит: PID 1 в образе — не сам squid (проверить
-    # `podman top halogen-egress-proxy`; если там shell, лечится `init: true`).
-    # Пока гипотеза не снята, SIGINT оставлен: он не хуже дефолтного SIGTERM,
-    # который гарантированно ждёт 30 с.
+    # Причина измерена 2026-12-20 (`podman top halogen-egress-proxy`): PID 1 —
+    # `/bin/bash /usr/local/bin/entrypoint.sh`, сам squid — его ребёнок (PID 35,
+    # пользователь proxy), рядом четыре `tail -F`: так образ отдаёт логи squid в
+    # stdout. Сигнал уходит на bash, bash не пересылает его детям, и squid
+    # доживает до SIGKILL. `init: true` — только кандидат (прямой ребёнок
+    # инициатора — тот же bash), дешевле `stop_grace_period: 1s`, но что именно
+    # теряется при жёсткой остановке squid — не измеряли, поэтому оставлено как
+    # есть. SIGINT при этом не хуже дефолтного SIGTERM, который ждёт 30 с.
     stop_signal: SIGINT
     networks: [egress, wan]   # единственный контейнер с маршрутом в интернет (wan)
     volumes:

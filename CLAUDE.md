@@ -50,7 +50,7 @@ blackbox-exporter, коллектор; приёмник, Grafana и прощик
   - 1 ключ — сервисный, для `web-ui` (живёт в internal-сети).
 - Учётные записи Open WebUI — для **внешних** пользователей, в т.ч. из
   интернета. auth-provider их не касается: WebUI ходит в LLM одним сервисным
-  ключом.
+  ключом. Пароль администратора и отзыв сессий — `docs/admin-webui-password.md`.
 - LLM API доступен **только через reverse-proxy** с проверкой ключа через
   auth-provider (forward-auth, подтверждено). `halogen-flash-server` и
   `internal-auth-provider` не имеют портов на хосте: из интернета и напрямую

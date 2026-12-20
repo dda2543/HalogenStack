@@ -458,6 +458,18 @@ CERTS_DIR      ?= ./secrets/certs
 # bashism по слову `local`, и тег `halogen-waf:local` попадался ему как builtin.
 WAF_IMAGE      := halogen-waf:local
 
+# Root-owned обёртка продления (scripts/cert-renew-root.sh.in -> этот путь).
+# Причина появления — замер 2026-12-20: правило sudoers обязано покрыть ВСЮ строку
+# аргументов, поэтому под `NOPASSWD: /usr/bin/certbot renew` вызов
+# `certbot renew --deploy-hook …` уже запрещён (exit 1), а без hook сертификат не
+# разложить. Широкое правило (`/usr/bin/certbot` с любыми аргументами) — это root,
+# поскольку hook исполняется от root; узкое и рабочее одновременно — только
+# фиксированный root-owned файл. Отсюда и требование к содержимому обёртки: она не
+# имеет права вызывать scripts/cert-deploy.sh, который пишет halogen.
+CERT_RENEW_ROOT      ?= /usr/local/sbin/halogen-cert-renew
+CERT_RENEW_TEMPLATE  := scripts/cert-renew-root.sh.in
+CERT_RENEW_RENDERED  := scripts/cert-renew-root.rendered.sh
+
 # Caddy не поднимается без сертификата, а ошибка невнятная (контейнер в restart,
 # причина — в логе). Guard проверяет читаемость обоих файлов до интерполяции —
 # по образцу GUARD_LAN_IP.
@@ -476,7 +488,20 @@ WAF_IMAGE      := halogen-waf:local
 # после `make cert` (docs/admin-waf-preflight.md §10 п. 1).
 GUARD_CERTS = d="$(CERTS_DIR)"; for f in fullchain.pem privkey.pem; do if [ ! -r "$$d/$$f" ]; then echo "нет $$d/$$f — Caddy не стартует (боевой: make cert; предполётная проверка без WAN: make waf-cert-selfsigned)"; exit 1; fi; done; if ! openssl x509 -in "$$d/fullchain.pem" -checkend 0 -noout >/dev/null 2>&1; then echo "срок $$d/fullchain.pem истёк — waf крутил бы просрочку молча, а браузеры отказывали бы. Сверить: openssl x509 -in $$d/fullchain.pem -noout -enddate -issuer; боевой: make cert; предполёт: make waf-cert-selfsigned DAYS=14 FORCE=1"; exit 1; fi
 
-.PHONY: waf-build waf-versions waf-validate waf-cert-selfsigned public-up public-down public-ps public-logs cert cert-renew
+# Обёртка продления: единственный путь, которым halogen получает root (sudoers
+# покрывает ровно этот путь и нуль аргументов). Зачем она, а не `sudo certbot
+# renew` в рецепте — комментарий у CERT_RENEW_ROOT ниже и docs/admin-public.md §3.2.
+# Guard обязателен: продление стоит на кроне 1-го и 15-го, а живой прогон крона
+# отложен до 2027-01-01 (решение человека 2026-12-20), значит падение должно быть
+# громким здесь, а не строкой в $HOME/cert-renew.log через пять дней.
+# Проверки: файл есть и root-owned (иначе «узкий» sudoers = root для владельца
+# файла), ни файл, ни его каталог не доступны на запись кому-либо кроме root, и
+# sudoers действительно разрешает команду без пароля. Последняя пропускается,
+# если `sudo -n -l` сам требует пароль — так выглядит интерактивный запуск от dda,
+# где NOPASSWD-строки halogen не касается.
+GUARD_CERT_RENEW_ROOT = f="$(CERT_RENEW_ROOT)"; if [ ! -x "$$f" ]; then echo "нет $$f — продлению нечем исполняться: make cert-renew-render, затем sudo install от dda (docs/admin-public.md §3.2)"; exit 1; fi; o=$$(stat -c %U "$$f" 2>/dev/null); if [ "$$o" != root ]; then echo "$$f принадлежит не root ($${o:-неизвестно}) — sudoers-правило эквивалентно root для того, кто правит файл"; exit 1; fi; for p in "$$f" "$$(dirname "$$f")"; do m=$$(stat -c %a "$$p" 2>/dev/null); case "$$m" in *[2367]) echo "$$p доступен на запись не только root (mode $$m) — а по sudoers владелец записи и есть root"; exit 1;; esac; done; if sudo -n -l >/dev/null 2>&1; then sudo -n -l 2>/dev/null | grep -qF "$$f" || { echo "в sudoers нет NOPASSWD-строки для $$f — cron упадёт в лог, а сертификат умрёт молча (срок 2027-03-20)"; exit 1; }; else echo "замок: sudo -n -l требует пароль, проверку sudoers пропускаю (из крона от halogen она обязательна)"; fi
+
+.PHONY: waf-build waf-versions waf-validate waf-cert-selfsigned public-up public-down public-ps public-logs cert cert-renew cert-renew-render
 
 waf-build: ## собрать образ waf-firewall (Caddy + Coraza + CRS; нужен интернет)
 	$(COMPOSE) $(PUBLIC_COMPOSE) build waf-firewall
@@ -523,13 +548,32 @@ cert: ## make cert CERT_EMAIL=admin@... — выпуск сертификата 
 	sudo certbot certonly --standalone --agree-tos -m $(CERT_EMAIL) -d $(PUBLIC_DOMAIN) \
 	  --deploy-hook 'sh $(CURDIR)/scripts/cert-deploy.sh $(abspath $(CERTS_DIR)) $(shell id -un) $(PUBLIC_DOMAIN)'
 
-cert-renew: ## продлить сертификаты и перезапустить waf (иначе Caddy держит старый)
-	# hook передаётся здесь явно, а не ждёт того, что certbot записал в
-	# /etc/letsencrypt/renewal/*.conf: `cert-renew` обязан разложить сертификат
-	# даже если conf пережил переустановку certbot. Владелец — $(shell id -un),
-	# из крона это halogen; из root-шелуса он же даст root и waf ключ не прочитает.
-	sudo certbot renew --deploy-hook 'sh $(CURDIR)/scripts/cert-deploy.sh $(abspath $(CERTS_DIR)) $(shell id -un) $(PUBLIC_DOMAIN)'
+cert-renew: ## продлить сертификат (root-owned обёртка) и перезапустить waf
+	@$(GUARD_CERT_RENEW_ROOT)
+	# Обёртка вызывает `certbot renew` с явным hook'ом — как и прежняя строка здесь,
+	# и по той же причине: hook не должен зависеть от того, что certbot записал в
+	# /etc/letsencrypt/renewal/*.conf. Но сама обёртка обязана быть root-owned и не
+	# звать ничего из репозитория, иначе «узкий» sudoers снова даёт root (комментарий
+	# у CERT_RENEW_ROOT). Рестарт waf остаётся здесь: podman rootless, и из-под root
+	# он увидел бы другой pod.
+	sudo $(CERT_RENEW_ROOT)
 	-$(PODMAN) restart halogen-waf
+
+cert-renew-render: ## собрать root-owned обёртку продления (значения пекутся здесь)
+	# Значения берёт make, а не рантайм: `.env` пишет halogen, и читать из него
+	# каталог назначения означало бы отдать halogen выбор, куда root положит
+	# приватный ключ. Приоритет окружения над .env сохранён так же, как в mon-render.
+	@esc() { printf '%s' "$$1" | sed -e 's/[\\&|]/\\&/g'; }; \
+	dest=$$(esc "$(abspath $(CERTS_DIR))"); \
+	dom=$$(esc "$(PUBLIC_DOMAIN)"); \
+	tmp=$(CERT_RENEW_RENDERED).tmp; \
+	sed -e "s|[$$]HALOGEN_CERT_DEST|$$dest|g" -e "s|[$$]HALOGEN_CERT_DOMAIN|$$dom|g" \
+	    $(CERT_RENEW_TEMPLATE) > $$tmp || { rm -f $$tmp; exit 1; }; \
+	left=$$(grep -c '[$$]HALOGEN_CERT_' $$tmp || true); \
+	if [ "$$left" != 0 ]; then echo "в шаблоне остались нераскрытые плейсхолдеры ($$left строк) — make cert-renew-render их не знает, обёртка была бы битой"; rm -f $$tmp; exit 1; fi; \
+	mv $$tmp $(CERT_RENEW_RENDERED); \
+	echo "готово: $(CERT_RENEW_RENDERED) — назначения $$dest, домен $$dom (в git не ездит)"; \
+	echo "установить от dda: sudo install -m 755 -o root -g root $(abspath $(CERT_RENEW_RENDERED)) $(CERT_RENEW_ROOT)"
 
 # --- Фаза 3: мониторинг ------------------------------------------------------
 # Коллектор живёт на ЭТОМ хосте и поднимается тем же проектом, что и стек

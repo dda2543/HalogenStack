@@ -1,0 +1,72 @@
+#!/bin/sh
+# scripts/cert-renew-root.sh.in — ШАБЛОН root-owned обёртки продления сертификата.
+#
+# Устанавливается в /usr/local/sbin/halogen-cert-renew владельцем root:
+#   make cert-renew-render                                  # от halogen
+#   sudo install -m 755 -o root -g root \
+#     /home/halogen/HalogenStack/scripts/cert-renew-root.rendered.sh \
+#     /usr/local/sbin/halogen-cert-renew                    # от dda
+# и это ЕДИНСТВЕННАЯ команда, которую halogen имеет право исполнять от root
+# (sudoers, ровно нуль аргументов). Разбор и предпосылки — docs/admin-public.md §3.2.
+#
+# Почему обёртка, а не `sudo certbot renew` прямо в Makefile. Замер 2026-12-20:
+# правило sudoers обязано покрыть ВСЮ строку аргументов — под
+# `NOPASSWD: /usr/bin/certbot renew` вызов `sudo certbot renew --deploy-hook …`
+# уже запрещён («sudo: I'm sorry halogen. I'm afraid I can't do that», exit 1),
+# а без `--deploy-hook` сертификат не разложить в каталог контейнера. Кольцо
+# замкнулось: широкое правило (`/usr/bin/certbot` с любыми аргументами) — это root,
+# потому что `--deploy-hook` исполняется от root. Единственная узкая форма, которая
+# и работает, и не даёт root, — фиксированный root-owned исполняемый файл.
+#
+# Второе требование из того же замера: обёртка НЕ имеет права вызывать то, что
+# пишет halogen. scripts/cert-deploy.sh лежит в репозитории, а репозиторий
+# принадлежит halogen, — запустить его от root значит вернуть «узкий» sudoers к
+# эквиваленту root. Поэтому раскладка сертификата живёт здесь, а cert-deploy.sh
+# остаётся для боевого выпуска (`make cert`), где sudo вводит человек.
+#
+# Значения пекутся при установке, а не читаются в рантайме: `.env` пишет halogen,
+# и читать из него каталог назначения означало бы отдать halogen выбор, куда root
+# положит приватный ключ. Подстановки рендера: `$HALOGEN_CERT_DEST`,
+# `$HALOGEN_CERT_DOMAIN` — если в шаблоне появится третья и её не раскроют,
+# `make cert-renew-render` упадёт, а не отдаст битый скрипт.
+set -eu
+
+dest="$HALOGEN_CERT_DEST"        # каталог, который читает waf (rootless, от halogen)
+domain="$HALOGEN_CERT_DOMAIN"    # запасной: если certbot не отдаст CERTBOT_DOMAIN
+self=/usr/local/sbin/halogen-cert-renew
+
+if [ "${1:-}" = "--deploy" ]; then
+  # deploy-hook. Вызывается certbot'ом от root после УСПЕШНОГО продления, по одному
+  # разу на сертификат. CERTBOT_DOMAIN при `renew` экспортируется — в отличие от
+  # `certonly --standalone`, где его не было (замер 2026-12-20, см. cert-deploy.sh).
+  d="${CERTBOT_DOMAIN:-$domain}"
+  live="/etc/letsencrypt/live/$d"
+  if [ ! -r "$live/fullchain.pem" ] || [ ! -r "$live/privkey.pem" ]; then
+    echo "cert-renew-root: нет $live/{fullchain,privkey}.pem — сертификат не выпущен?" >&2
+    exit 1
+  fi
+  # Каталог обязан существовать: создать его от root — значит сделать владельцем
+  # root, а rootless-waf читает его от имени halogen.
+  if [ ! -d "$dest" ]; then
+    echo "cert-renew-root: каталога $dest нет — его создаёт make cert (или GUARD_CERTS не пропустит пустой)" >&2
+    exit 1
+  fi
+  owner=$(stat -c %U "$dest")
+  install -m 600 "$live/fullchain.pem" "$dest/fullchain.pem"
+  install -m 600 "$live/privkey.pem"   "$dest/privkey.pem"
+  # Владелец берётся из самого каталога, а не печётся в скрипт: в rootless podman
+  # uid 0 контейнера = uid владельца стека, и смена этого пользователя не должна
+  # требовать пересборки root-owned файла.
+  chown -R "$owner" "$dest"
+  echo "cert-renew-root: $d → $dest (владелец $owner)"
+  exit 0
+fi
+
+if [ "$#" -ne 0 ]; then
+  echo "cert-renew-root: аргументы не принимаются — sudoers покрывает ровно нуль аргументов" >&2
+  exit 2
+fi
+
+# certbot сам решает, нужно ли продлевать (остаток ≤30 дней), и в остальные окна
+# завершается молча с нулём. Путь к certbot — тот же, что в sudoers-строке.
+exec /usr/bin/certbot renew --deploy-hook "$self --deploy"

@@ -134,11 +134,49 @@ XDG_RUNTIME_DIR=/run/user/<UID_HALOGEN>
 `make cert-renew` = `sudo certbot renew` + `podman restart halogen-waf`, и из
 крона он проходит только при четырёх условиях:
 
-1. **sudo для `halogen` точечно.** У `halogen` sudo нет (§5 `CLAUDE.md`),
-   поэтому нужна одна строка (`visudo -f /etc/sudoers.d/halogen-certbot`):
-   `halogen ALL=(root) NOPASSWD: /usr/bin/certbot renew`. Путь проверить
-   `command -v certbot` — если это snap (`/snap/bin/certbot`), в sudoers должен
-   быть он. Шире `certbot renew` строку не расширять.
+1. **sudo для `halogen` — ровно одна команда, и это НЕ `certbot`.** У `halogen`
+   sudo нет (§5 `CLAUDE.md`). Сузить его до `certbot renew` нельзя: **правило
+   sudoers обязано покрыть всю строку аргументов** — замер 2026-12-20, под
+   `NOPASSWD: /usr/bin/certbot renew` вызов `sudo certbot renew --deploy-hook …`
+   отвечает «I'm sorry halogen. I'm afraid I can't do that» и кодом 1, а без
+   `--deploy-hook` сертификат не разложить в каталог контейнера. Кольцо замкнуто:
+   `--deploy-hook` исполняется от root, значит правило `NOPASSWD: /usr/bin/certbot`
+   с любыми аргументами — это **root** (именно в таком виде правило и стояло
+   2026-12-20, пока не было замечено). Поэтому продление вызывает root-owned
+   обёртку, а sudoers содержит одну строку (`visudo -f /etc/sudoers.d/halogen-certbot`):
+
+   ```
+   halogen ALL=(root) NOPASSWD: /usr/local/sbin/halogen-cert-renew
+   ```
+
+   Путь `certbot` при этом сверяет сама обёртка (`/usr/bin/certbot`; если это snap —
+   править шаблон `scripts/cert-renew-root.sh.in`).
+
+**Обёртка продления** (`make cert-renew-render` → `sudo install`, шаблон
+`scripts/cert-renew-root.sh.in`). Два условия, без которых «узкое» правило снова
+даёт root: файл принадлежит root и недоступен на запись никому кроме него, и
+обёртка **не вызывает ничего из репозитория** — `scripts/cert-deploy.sh` пишет
+`halogen`, и запустить его от root значит вернуть дыру целиком. Поэтому раскладка
+сертификата живёт внутри обёртки, а `cert-deploy.sh` остаётся боевому выпуску
+(`make cert`), где sudo вводит человек. Каталог назначений и домен пекутся при
+установке: читать их в рантайме из `.env` нельзя — `.env` пишет `halogen`, и иначе
+он же выбирал бы, куда root положит приватный ключ.
+
+```bash
+make cert-renew-render                      # от halogen; выводит готовую команду установки
+# от dda — путь к rendered берётся из вывода выше:
+sudo install -m 755 -o root -g root ~/HalogenStack/scripts/cert-renew-root.rendered.sh \
+  /usr/local/sbin/halogen-cert-renew
+sudo visudo -f /etc/sudoers.d/halogen-certbot   # строка выше, ОДНОЙ строкой целиком
+sudo visudo -cf /etc/sudoers.d/halogen-certbot  # «parsed OK»; иначе sudo не пустит никуда
+```
+
+`visudo` показывает «garbage at end of line» и не сохраняет файл, если в него
+уехала одна лишь строка с путём (случай 2026-12-20: в файл попал вывод
+`command -v certbot` вместо правила). Проверка обёртки без боевого продления —
+`sudo -n /usr/local/sbin/halogen-cert-renew` вне окна: `certbot` скажет
+«Certificate not yet due for renewal» и выйдет нулём, а вызов с любым аргументом
+обязан быть **отказан sudo** (правило покрывает нуль аргументов).
 2. **rootless podman из крона.** `podman restart` от `halogen` требует
    `XDG_RUNTIME_DIR=/run/user/<uid>`, а каталог живёт только при
    `sudo loginctl enable-linger halogen`. Это единственный systemd-рычаг,
@@ -169,6 +207,23 @@ make cert-renew
 openssl x509 -in ./secrets/certs/fullchain.pem -noout -enddate -issuer
 curl -v https://ai.dda2543.ru/ 2>&1 | grep -i 'expire date'   # срок из живого ответа
 ```
+
+**Сквозная проверка окна не требует ждать полосу продления** (пройдено 2026-12-20):
+правило `certbot-80` включают вручную, в эти 15 минут запускают
+`sudo certbot renew --dry-run`, затем правило выключают. Проход `--dry-run`
+отличается от молчания боевого вызова на свежем сертификате и **не трогает боевой
+бюджет неуспешных валидаций**: в выводе появилась строка `Account registered.` —
+значит certbot зарегистрировал аккаунт на staging-сервере (замер 2026-12-20).
+Проход доказывает разом всё: dst-nat на `:80` матчит (`in-interface` живой правил
+сверять после этого уже не нужно), на хосте :80 свободен, и DNS публичной зоны
+ведёт туда, куда надо.
+
+Сам вызов **из крона** на момент 2026-12-20 не проверен — прогон решено отложить до
+первого планового окна 2027-01-01 (решение человека). Заменяет его `GUARD_CERT_RENEW_ROOT`:
+`make cert-renew` падает до всякого certbot, если обёртки нет, если она принадлежит
+не root или доступна на запись не только root, и если sudoers не разрешает её без
+пароля. Лог крона — `$HOME/cert-renew.log`, и пустой он означает «cron не
+запускался», а не «всё хорошо».
 
 Просрочка наступит тихо: waf продолжит отдавать старый сертификат, и узнают об
 этом браузеры посетителей, а не логи. Та же ловушка с происхождением: в

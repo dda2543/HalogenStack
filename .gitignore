@@ -13,3 +13,7 @@ monitoring/textfile/*
 # Конфиг коллектора собирается из шаблона и .env (`make mon-render`): в нём
 # реальные адреса и, если когда-нибудь появится auth, пароль приёмника.
 monitoring/prometheus.rendered.yml
+# Root-owned обёртка продления: собирается из scripts/cert-renew-root.sh.in
+# (`make cert-renew-render`, значения пекутся из CERTS_DIR и PUBLIC_DOMAIN),
+# в git не ездит.
+scripts/cert-renew-root.rendered.sh

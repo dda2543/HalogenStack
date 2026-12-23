@@ -667,7 +667,7 @@ mon-render: ## собрать monitoring/prometheus.rendered.yml из шабло
 	left=$$(grep -v '^[[:space:]]*#' $$tmp | grep -c '[$$][A-Z_]' || true); \
 	if [ "$$left" != 0 ]; then echo "в шаблоне остались нераскрытые плейсхолдеры ($$left строк) — mon-render их не знает, конфиг был бы битым"; rm -f $$tmp; exit 1; fi; \
 	mv $$tmp $(MON_RENDERED); \
-	echo "готово: $(MON_RENDERED) — значения из .env, в git не ездит (публичная проба на https://$$dom/, адрес цели задаёт extra_hosts у mon-blackbox)"
+	echo "готово: $(MON_RENDERED) — значения из .env, в git не ездит (публичной пробы здесь нет с 2026-12-23: она на monitoring.dda.srv)"
 
 # Имена сервисов в `up` обязательны. Без них podman-compose прогоняет up по всему
 # проекту (у MON_COMPOSE два файла, то есть вся фаза 1): проверено 2026-12-13 на
@@ -717,15 +717,11 @@ mon-check: ## готов ли коллектор, что видят скрейк
 	# Рядом цели: они отвечают на «а адрес подставился?» без чтения TSDB.
 	@$(PODMAN) exec halogen-mon-collector wget -qO- http://localhost:9090/api/v1/status/config | grep -o 'url: [^\\]*' || echo "remote_write.url из эффективного конфига не прочитать"
 	@printf 'цели (что видит процесс):\n'; $(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/targets' | grep -o '"instance":"[^"]*"' | sed 's/^"instance":"//; s/"$$//' | sort -u
-	# Куда цель публичной пробы резолвится на самом деле. С 2026-12-23 цель — имя,
-	# а адрес закреплён в extra_hosts контейнера, поэтому залипший прежний адрес
-	# выглядит как «проба красная при исправном waf» и лечится пересозданием
-	# mon-blackbox, а не правкой рендера.
-	@printf 'extra_hosts mon-blackbox: '; $(PODMAN) inspect --format '{{.HostConfig.ExtraHosts}}' halogen-mon-blackbox 2>/dev/null || echo "не прочитать"
-	# Причина отказа пробы печатается в логе пробера, в метрике её нет. Строка
-	# `x509: certificate signed by unknown authority` означает «в образе нет
-	# CA-корней» (тогда insecure_skip_verify из blackbox.yml убирать нельзя), а не
-	# «сертификат плохой»; `no such host` — extra_hosts не применился.
+	# Причина отказа пробы печатается в логе пробера, в метрике её нет — урок смены
+	# 55: `probe_duration_seconds ≈ 0.0006` одинаково читается и как TLS-alert, и
+	# как `ECONNREFUSED`, а различает их только эта строка. Строка про `extra_hosts
+	# mon-blackbox` убрана 2026-12-23 вместе с публичной пробой: залипшего адреса
+	# цели у пробера больше не бывает (цель одна, она адресом).
 	@log=$$($(PODMAN) logs --since 15m halogen-mon-blackbox 2>&1 | grep -iE 'x509|handshake|no such host|refused|timeout|context deadline' | tail -n 10 || true); \
 	if [ -n "$$log" ]; then printf 'отказы проб за 15 минут:\n%s\n' "$$log"; else echo "за 15 минут отказов проб в логе mon-blackbox нет"; fi
 	@printf 'up:\n'; $(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/query?query=up' | $(MON_PRETTY)

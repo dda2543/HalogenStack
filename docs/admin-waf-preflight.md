@@ -914,10 +914,11 @@ I can't do that`. Точечная sudoers-строка (`docs/admin-public.md` 
    rm -rf ./secrets/certs.local  # self-signed не должен пережить бой
    ```
 
-   `make up` нужен именно целиком: цель публичной blackbox-пробы берётся из
-   `PUBLIC_BIND_IP` (`make mon-render`), и после переезда она обязана
-   переехать вместе со слушателем, иначе `up{job="blackbox-public"}=0`
-   неотличим от настоящей аварии.
+   `make up` нужен именно целиком: `rootlessport` публикует 443 только при
+   создании контейнера, поэтому переезд `PUBLIC_BIND_IP` требует пересоздания
+   waf. Публичной blackbox-пробы с 2026-12-23 у нас нет — она переехала на
+   monitoring.dda.srv (`docs/admin-monitoring.md` п. 7.8.3), и следить за её
+   целью после переезда адреса не нужно.
 4. Зафиксировать, уехала ли фаза 1 за waf: `podman inspect -f
    '{{.State.StartedAt}}' halogen-flash-server` — сравнить с значением **до**
    подъёма, поэтому его снимают на шаге сверки «до». Пересоздание движка это

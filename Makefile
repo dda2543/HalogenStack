@@ -640,30 +640,26 @@ MON_RENDERED := monitoring/prometheus.rendered.yml
 #     произвольного кода, `$` в пароле → PID вместо символа. Внутри `${VAR:-…}`
 #     значение остаётся данными; приоритет окружения над .env сохранён.
 #
-# PUBLIC_DOMAIN (добавлено 2026-12-23) — цель публичной blackbox-пробы: проба
-# обязана идти по имени, потому что Caddy подбирает сертификат по SNI, а SNI
-# берётся из имени цели (разбор — monitoring/prometheus.yml.in, job
-# blackbox-public). Фолбэк — дефолт PUBLIC_DOMAIN выше по файлу: приоритет
-# «окружение → .env → дефолт make», тот же, что у LAN_IP.
+# PUBLIC_DOMAIN из рендера УБРАН 2026-12-23 вместе с публичной blackbox-пробой
+# (решение человека, вопрос 7.12): проба переехала на monitoring.dda.srv, потому
+# что из нашей podman-сети не могла идти путём клиента. Сама переменная в Makefile
+# остаётся — её живут `make cert`, `cert-renew` и `check.sh` §E.
 #
-# PUBLIC_BIND_IP из рендера УБРАН 2026-12-23: адрес публичной пробы больше не
-# входит в конфиг коллектора, он закрепляет имя в `extra_hosts` у mon-blackbox
-# (compose.monitoring.yaml, берёт значение из .env напрямую). Пустое значение там
-# не проходит через ${PUBLIC_BIND_IP:?…} — молча «имя:» в /etc/hosts не бывает.
+# PUBLIC_BIND_IP из рендера был убран тем же днём по той же причине: адрес пробы
+# закреплялся в `extra_hosts` у mon-blackbox (compose.monitoring.yaml), а с
+# переездом пробы убран и он. Публикацию 443 по-прежнему сверяют
+# GUARD_PUBLIC_BIND_IP и `check.sh` §B.
 mon-render: ## собрать monitoring/prometheus.rendered.yml из шаблона и .env
 	@$(GUARD_LAN_IP)
 	@$(GUARD_MON_PUSH)
 	@envval() { grep -E "^[[:space:]]*(export[[:space:]]+)?$$1[[:space:]]*=" .env 2>/dev/null | tail -n 1 | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$$//; s/^"(.*)"$$/\1/'; }; \
 	esc() { printf '%s' "$$1" | sed -e 's/[\\&|]/\\&/g'; }; \
 	lan=$${LAN_IP:-$$(envval LAN_IP)}; \
-	dom=$${PUBLIC_DOMAIN:-$$(envval PUBLIC_DOMAIN)}; \
-	[ -n "$$dom" ] || dom="$(PUBLIC_DOMAIN)"; \
 	push=$${MON_PUSH_URL:-$$(envval MON_PUSH_URL)}; \
 	user=$${MON_PUSH_USER:-$$(envval MON_PUSH_USER)}; \
 	pass=$${MON_PUSH_PASS:-$$(envval MON_PUSH_PASS)}; \
 	tmp=$(MON_RENDERED).tmp; \
 	sed -e "s|[$$]LAN_IP|$$(esc "$$lan")|g" \
-	    -e "s|[$$]PUBLIC_DOMAIN|$$(esc "$$dom")|g" \
 	    -e "s|[$$]MON_PUSH_URL|$$(esc "$$push")|g" \
 	    -e "s|[$$]MON_PUSH_USER|$$(esc "$$user")|g" \
 	    -e "s|[$$]MON_PUSH_PASS|$$(esc "$$pass")|g" \

@@ -13,7 +13,9 @@
 # (lookback 5 минут, урок смены 34) — снимать не раньше минуты после mon-up.
 set -u
 
-JOBS="halogen node blackbox-lan blackbox-public collector"
+# blackbox-public в списке больше нет (2026-12-23): публичная проба переехала на
+# monitoring.dda.srv — вопрос 7.12, docs/admin-monitoring.md п. 7.8.3.
+JOBS="halogen node blackbox-lan collector"
 OUT="${1:-.}"
 mkdir -p "$OUT"
 

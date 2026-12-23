@@ -174,7 +174,7 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "проба {{ $labels.instance }} не проходит"
-          description: "Для 8731 — мёртв LAN/WG-вход LLM, для 443 — мёртв публичный путь WebUI. Отличить «контейнер лежит» от «Caddy отвечает 403 по замыслу» помогает код в probe_http_status_code (имя подтверждено перечислением 2026-12-13; метрики `probe_status_code` не бывает)."
+          description: "С 2026-12-23 наша единственная проба — LAN/WG-вход LLM на 8731 (публичная переехала на monitoring.dda.srv). Метрика при этом общая: приёмник один, поэтому правило накроет и их публичную пробу. Отличить «контейнер лежит» от «Caddy отвечает 403 по замыслу» помогает код в probe_http_status_code (имя подтверждено перечислением 2026-12-13; метрики `probe_status_code` не бывает)."
 
       - alert: CertExpiringSoon
         expr: 'probe_ssl_earliest_cert_expiry - time() < 7 * 86400'
@@ -182,7 +182,20 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "сертификат на публичном пути истекает меньше чем через неделю"
-          description: "Сейчас там self-signed предполёта (живёт до 17.12.2026) — алерт должен загореться сразу после подъёма, и это правильно. Боевой порядок: make cert-renew."
+          description: "С 2026-12-23 метрику даёт НЕ наш пробер: публичная проба живёт на monitoring.dda.srv, а VictoriaMetrics у нас общий — правило поэтому намеренно не фильтрует по job. Боевой порядок: make cert-renew (по расписанию, 1-е и 15-е числа)."
+
+      # Страховка ровно на ту ловушку, на которую уже попались: «нет метрики» —
+      # это не «в порядке», а «нет данных» (docs/metrics-catalog.md §10.2.1).
+      # Пока проба была нашей, CertExpiringSoon три недели молчал с пустыми
+      # данными; после переезда источника на чужую сторону молчание стало ещё
+      # вероятнее, поэтому отсутствие серии — отдельный алерт.
+      - alert: CertExpiryProbeMissing
+        expr: 'absent(probe_ssl_earliest_cert_expiry)'
+        for: 6h
+        labels: {severity: warning}
+        annotations:
+          summary: "в приёмнике нет метрики за сроком сертификата публичного входа"
+          description: "CertExpiringSoon не на чём: серии probe_ssl_earliest_cert_expiry в VictoriaMetrics нет. Источник с 2026-12-23 — публичная проба на monitoring.dda.srv, проверять её там."
 
       - alert: RemoteWriteBacklog
         expr: 'prometheus_remote_storage_samples_pending > 10000'

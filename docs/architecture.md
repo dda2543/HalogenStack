@@ -192,7 +192,8 @@ dst-nat. Резервируются только исходящие (у squid, a
 ```
 
 Коллектор скрейпит цели внутри podman-сетей (`halogen`, `auth`, `node`,
-`blackbox-lan`, `blackbox-public`, себя) и сам отправляет данные приёмнику;
+`blackbox-lan`, себя) и сам отправляет данные приёмнику; публичная проба с
+2026-12-23 живёт на их стороне (`docs/admin-monitoring.md` п. 7.8.3);
 `external_labels.cluster = halogen`. Конфиг рендерит `make mon-render`
 (`prometheus.rendered.yml`, вне git) — Prometheus `prom/*` сам `$VAR` в конфиге
 не раскрывает. Хостовые метрики, которых нет в netns контейнеров (GPU, датчики,

@@ -73,9 +73,14 @@ VM на `monitoring.dda.srv` **одна на два стенда**: в той ж
 | `halogen` | `halogen-flash-server:8731` | 48 |
 | `node` | `mon-node-exporter:9100` | 1593 |
 | `blackbox-lan` | `http://<LAN_IP>:8731/healthz` | 23 |
-| `blackbox-public` | `https://<LAN_IP>:443/` | 30 |
 | `collector` | `localhost:9090` | 830 |
 | `auth` | `internal-auth-provider:9000` | 10 |
+
+Строка `blackbox-public` (`https://<LAN_IP>:443/`, 30 серий) из таблицы убрана
+2026-12-23: публичная проба переехала на monitoring.dda.srv, а в этом снимке
+(2026-12-13) она ещё была — замеры и разбор в `docs/admin-monitoring.md`
+п. 7.8.3. Её `probe_*` приходят в тот же VictoriaMetrics, но с их `job`, поэтому
+фильтр `cluster="halogen"` их не поймает и путать их с нашими не нужно.
 
 `auth` в снимке a отсутствовал целиком (`up{job="auth"} = 0` — контейнер стоял
 на старом образе без `/metrics`); образ пересобран 2026-12-13, и 10 серий — это
@@ -92,7 +97,9 @@ VM на `monitoring.dda.srv` **одна на два стенда**: в той ж
 - **каждый** запрос панели обязан носить `cluster="halogen"`, иначе в график
   поедат серии их стенда — визуально это выглядит как «данные есть, но странные»;
 - их собственный `blackbox` (66 серий) и `probe_tcp_components` — **не наши
-  пробы**: наши две пробы живут в джобах `blackbox-lan` и `blackbox-public`;
+  пробы**: наша единственная живёт в джобе `blackbox-lan`. С 2026-12-23 к ним
+  переехала и публичная проба halogen-хоста — искать её надо среди их джобов, а
+  не среди наших;
 - `up` без фильтра по cluster покажет чужие цели как «наши упавшие/живые».
 
 ## 3. Группа 1 — движок: KV-пул, очереди, производительность
@@ -358,19 +365,19 @@ carrier») переведены на эти три метрики 2026-12-16; л
 
 ## 6. Группа 4 — проб (blackbox)
 
-Две пробы, два `job`: `blackbox-lan` (`instance="http://<LAN_IP>:8731/healthz"`,
-модуль `http_2xx_halogen`) и `blackbox-public` — модуль `https_2xx_public` с
-`insecure_skip_verify` (`monitoring/blackbox.yml`). У публичной пробы цель с
-2026-12-23 — публичное **имя**, а не адрес (`instance="https://ai.dda2543.ru/"`),
-и адрес при этом закреплён в `extra_hosts` у `mon-blackbox`: Caddy подбирает
-сертификат по SNI, SNI берётся из имени цели, а на адресе-литерале Go SNI не
-отправляет. Разбор — `docs/admin-monitoring.md` п. 7.8.2, где адрес задаётся —
-п. 6. Значение `instance`
-при смене цели меняется, серия начинается заново; снимок ниже снят с прежней
-цели-адресом.
+Одна проба, один `job`: `blackbox-lan` (`instance="http://<LAN_IP>:8731/healthz"`,
+модуль `http_2xx_halogen`). Публичной пробы у нас больше нет с 2026-12-23: джоб
+`blackbox-public` и модуль `https_2xx_public` сняты, проба переехала на
+monitoring.dda.srv — из нашей podman-сети адрес хоста на VLAN 20 недоступен
+вовсе, и проба не могла идти путём клиента (`docs/admin-monitoring.md` п. 7.8.3,
+вопрос 7.12). Её серии при этом приходят в тот же VictoriaMetrics: приёмник
+общий, поэтому таблицы §6.1 и §6.2 продолжают описывать форму серий, а
+`CertExpiringSoon` в `monitoring/alerts.yml` остаётся в силе — его выражение
+намеренно не фильтрует по `job`.
+
 `probe_success = 1` **уже** означает «код из `valid_status_codes`» (у LAN-модуля
-пустой список = любой 2xx, у публичного — 200/302/307), отдельная проверка
-«код не 403» не нужна.
+пустой список = любой 2xx), отдельная проверка «код не 403» не нужна. Значение
+`instance` при смене цели меняется, серия начинается заново.
 
 ### 6.1 Обе пробы — `подтв. 2026-12-13`
 
@@ -381,7 +388,7 @@ carrier») переведены на эти три метрики 2026-12-16; л
 | `probe_duration_seconds` | gauge | секунды | длительность пробы целиком | `probe_duration_seconds` | — |
 | `probe_http_duration_seconds` | gauge | секунды | длительность по фазам пробы (лейбл фазы — по живому скрейку) | `probe_http_duration_seconds` | — |
 | `probe_timeout_seconds` | gauge | секунды | таймаут модуля (15 с) | `probe_timeout_seconds` | — |
-| `probe_dns_lookup_time_seconds` | gauge | секунды | резолв имени цели; у публичной пробы с 2026-12-23 имя закреплено в `extra_hosts`, то есть измеряется чтение `/etc/hosts`, а не настоящий DNS — панель резолва на этом лжёт | `probe_dns_lookup_time_seconds` | — |
+| `probe_dns_lookup_time_seconds` | gauge | секунды | резолв имени цели; у нашей LAN-пробы цель — адрес, поэтому резолва нет вовсе. У публичной пробы (с 2026-12-23 на их стороне) измеряется настоящий DNS — пока проба была нашей, имя сидело в `extra_hosts` и метрика меряла чтение `/etc/hosts` | `probe_dns_lookup_time_seconds` | — |
 | `probe_http_redirects` | gauge | редиректов | `follow_redirects: false`, поэтому видно редирект на вход WebUI | `probe_http_redirects` | — |
 | `probe_http_ssl` | gauge | 0/1 | TLS применён | `probe_http_ssl` | — |
 | `probe_http_version` | gauge | версия | 1.1 от reverse-proxy, 2 от waf — **суммировать по имени нельзя** (§10.1) | `probe_http_version` | — |
@@ -391,13 +398,16 @@ carrier») переведены на эти три метрики 2026-12-16; л
 | `probe_ip_addr_hash` | gauge | хэш | адрес цели хэшем — отличает один адрес цели от другого | `probe_ip_addr_hash` | — |
 | `probe_failed_due_to_regex` | gauge | 0/1 | тело не прошло regex (регуляров у наших модулей нет) | `probe_failed_due_to_regex` | — |
 
-### 6.2 Только публичная проба (`job="blackbox-public"`) — `подтв. 2026-12-13`
+### 6.2 Только публичная проба — `подтв. 2026-12-13`, с 2026-12-23 серию даёт не наш пробер
 
-TLS-метрик у LAN-пробы нет в принципе: там `http://`, а не `https://`.
+TLS-метрик у LAN-пробы нет в принципе: там `http://`, а не `https://`. Таблица
+остаётся описанием формы серий и порогов: с 2026-12-23 эти метрики кладёт в
+приёмник их публичная проба, а не наша — `job` у них другой, и `cluster="halogen"`
+на них не выставлен.
 
 | Метрика | Тип | Единицы | Что читать | Запрос | Правило |
 |---|---|---|---|---|---|
-| `probe_ssl_earliest_cert_expiry` | gauge | unixtime | срок самого раннего сертификата в цепи; при `insecure_skip_verify` это **единственный** сигнал о сроке (§10.2) | `probe_ssl_earliest_cert_expiry - time() < 7 * 86400` | `CertExpiringSoon` |
+| `probe_ssl_earliest_cert_expiry` | gauge | unixtime | срок самого раннего сертификата в цепи; если проба идёт с `insecure_skip_verify`, это **единственный** сигнал о сроке (§10.2) | `probe_ssl_earliest_cert_expiry - time() < 7 * 86400` | `CertExpiringSoon`, при отсутствии серии — `CertExpiryProbeMissing` |
 | `probe_ssl_last_chain_expiry_timestamp_seconds` | gauge | unixtime | срок последнего звена цепи; при пустой верифицированной цепи равно `-62135596800` — **правило обязано это отбрасывать** (§10.2) | `probe_ssl_last_chain_expiry_timestamp_seconds > 0` | — |
 | `probe_ssl_last_chain_info` | gauge (info) | — | сведения о последнем звене | `probe_ssl_last_chain_info` | — |
 | `probe_tls_version_info` | gauge (info) | — | версия TLS (имя версии — в лейбле по живому скрейку) | `probe_tls_version_info` | — |
@@ -489,9 +499,11 @@ unixtime) — `make mon-render` меняет конфиг, а reload виден 
 
 **10.2. `probe_ssl_last_chain_expiry_timestamp_seconds = -62135596800`.** Это
 нулевое время Go (0001-01-01), которое blackbox отдаёт при пустой
-верифицированной цепи — у нас она пустая из-за `insecure_skip_verify: true`
-(`monitoring/blackbox.yml`). Любое правило про срок обязано отбрасывать
-отрицательные значения, иначе алерт горит всегда. Рядом вторая половина той же
+верифицированной цепи — у нашей прежней публичной пробы она была пустая из-за
+`insecure_skip_verify: true` (модуль `https_2xx_public` снят 2026-12-23 вместе с
+пробой). Требование к их пробе поэтому: верификация цепи БЕЗ этого флага. Любое
+правило про срок обязано отбрасывать отрицательные значения, иначе алерт горит
+всегда. Рядом вторая половина той же
 ловушки: с `insecure_skip_verify` Go не проверяет ни цепь, ни срок, поэтому
 проба **не падает на истёкший сертификат** — `probe_ssl_earliest_cert_expiry`
 единственный сигнал. На момент снимка там был self-signed предполёта со сроком
@@ -506,6 +518,9 @@ unixtime) — `make mon-render` меняет конфиг, а reload виден 
 Причина у нас оказалась НЕ SNI (он всплыл бы позже), а TCP: `10.20.0.10:443`
 отвечает `connection refused` из podman-контейнера, хотя с хоста тот же адрес
 работает (`docs/admin-monitoring.md` п. 7.8.3, вопрос 7.12).
+После переезда пробы на monitoring.dda.srv источник стал чужим и молчание алерта
+стало вероятнее, поэтому отсутствие серии — отдельное правило
+`CertExpiryProbeMissing` (`absent(probe_ssl_earliest_cert_expiry)`).
 
 **10.3. `up = 1` у blackbox-джобов ≠ проба успешна.** `up` означает, что
 коллектор достал до `mon-blackbox:9115`. Живость цели — только `probe_success`.

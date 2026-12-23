@@ -322,9 +322,11 @@ sensor="Tctl"` = 66 — процессор; `chip="amdgpu", sensor="edge"` = 66 
 `percentage_used` = 1 у системного и 0 у кэш-диска,
 `available_spare_percent` = 100 у обоих, `media_errors_total` = 0.
 
-Мощность и обороты — по sysfs того же хоста, замер 2026-12-23. **Мощность тут
-одна: `chip="amdgpu"`, метка `power1_label` даёт `sensor="PPT"`, и это мощность
-пакета APU (CPU+GPU+NPU одним кристаллом), а не отдельный «ватт видеокарты».** Для
+Мощность и обороты — по sysfs того же хоста, замер 2026-12-23; в тот же день крон
+отработал и серия доехала до VM. **Мощность тут одна: `chip="amdgpu"`,
+`power1_label` = `PPT` (подтверждено прямым чтением файла), то есть
+`sensor="PPT"`, и это мощность пакета APU (CPU+GPU+NPU одним кристаллом), а не
+отдельный «ватт видеокарты».** На простое — 7.03…9.92 Вт. Для
 теплонагрузки радиатора это даже лучше — весь пакет и есть её источник, — но
 подписывать метрику `gpu_power` было бы неправдой. `power1_average` рядом есть и
 сознательно не берётся: `sensors` показывает по нему то же число, что и по
@@ -336,14 +338,17 @@ sensor="Tctl"` = 66 — процессор; `chip="amdgpu", sensor="edge"` = 66 
 `k10temp`, `mt7925_phy0`, `amdgpu`) `fan*_input` не публикует; `dmidecode` отвечает
 `Default string` (плата без DMI-строк), из EC-драйверов загружены только `wmi` и
 `wmi_bmof`. Обороты достались бы только через EC по адресам конкретной платы — не
-подбирали. Блок скана оставлен: если EC-драйвер появится, серия заведётся сама, без
-правок скрипта. `absent(halogen_hwmon_fan_rpm)` сознательно не ставим — правило
-горело бы всегда.
+подбирали. **Второй путь тоже закрыт:** в `/sys/class/thermal/cooling_device*` ни
+одного типа `fan` (замер 2026-12-23 — 30 × `Processor` и `PCIe_Port_Link_Speed_*`,
+у всех `Processor` `cur_state = 0`), то есть и **ступени ШИМ** не видно: Linux на
+этой плате про кулер не знает ничего. Блок скана оставлен: если EC-драйвер
+появится, серия заведётся сама, без правок скрипта.
+`absent(halogen_hwmon_fan_rpm)` сознательно не ставим — правило горело бы всегда.
 
 | Метрика | Тип | Единицы | Что читать | Запрос | Правило |
 |---|---|---|---|---|---|
-| `halogen_hwmon_power_watts{chip,sensor}` | gauge | Вт | мощность пакета APU; на этой машине одна серия — `chip="amdgpu", sensor="PPT"` (на простое 7.13, под нагрузкой 111–115) | `halogen_hwmon_power_watts` | `GpuPowerMissing` (через `absent()`) |
-| `halogen_hwmon_fan_rpm{chip,sensor}` | gauge | об/мин | обороты вентилятора; **на этой машине серий нет** (тахометр на EC вне hwmon) | — | — |
+| `halogen_hwmon_power_watts{chip,sensor}` | gauge | Вт | мощность пакета APU; на этой машине одна серия — `chip="amdgpu", sensor="PPT"` (на простое 7.03…9.92, под нагрузкой 111–115) | `halogen_hwmon_power_watts` | `GpuPowerMissing` (через `absent()`) |
+| `halogen_hwmon_fan_rpm{chip,sensor}` | gauge | об/мин | обороты вентилятора; **на этой машине серий нет** — тахометр и ступень ШИМ спрятаны на EC вне hwmon | — | — |
 | `halogen_hwmon_temp_celsius{chip,sensor}` | gauge | °C | `chip="k10temp"` — CPU (sensor `Tctl`), `chip="amdgpu"` — GPU (`edge`, `junction`), `chip="nvme"` — контроллер SSD; `sensor` берётся из `tempN_label`, иначе `tempN` | `halogen_hwmon_temp_celsius{chip="amdgpu"}` | — |
 | `halogen_nvme_smart_available_spare_percent{disk}` | gauge | % | запас over-provisioning SSD | `halogen_nvme_smart_available_spare_percent < 90` | — |
 | `halogen_nvme_smart_percentage_used{disk}` | gauge | % | выработка ресурса (может превысить 100) | `halogen_nvme_smart_percentage_used > 80` | — |
@@ -364,14 +369,25 @@ sensor="Tctl"` = 66 — процессор; `chip="amdgpu", sensor="edge"` = 66 
 avg_over_time(halogen_hwmon_temp_celsius{chip="amdgpu",sensor="edge"}[1h])
   / ignoring(sensor) avg_over_time(halogen_hwmon_power_watts{chip="amdgpu"}[1h])
 
-# то же, но только в окнах загрузки GPU (подзапрос; VM его понимает). ФОРМУ
-# живым запросом НЕ проверяли — сверить до того, как по ней что-то решать
+# то же, но только в окнах загрузки GPU (подзапрос)
 avg_over_time((halogen_hwmon_temp_celsius{chip="amdgpu",sensor="edge"}
                 and on() halogen_gpu_busy_percent > 50)[1h:1m])
   / ignoring(sensor)
 avg_over_time((halogen_hwmon_power_watts{chip="amdgpu"}
                 and on() halogen_gpu_busy_percent > 50)[1h:1m])
 ```
+
+Обе формы проверены живым запросом к VictoriaMetrics 2026-12-23 (подзапрос VM
+принимает), и три замечания по ним:
+
+- **`ignoring(sensor)` возвращает результат без метки `sensor`** (замер:
+  `{chip="amdgpu",instance="mon-node-exporter:9100",job="node"}`) — легенда панели
+  обязана строиться по `chip`, иначе все серии сливаются в одну;
+- вторая форма на простое отдаёт пусто, и это **«GPU не загружен», а не сломанный
+  запрос**: та же форма с заведомо верным условием (`>= 0`) значение возвращает;
+- пока метрика не накопила час данных, число бессмысленно — сразу после подъёма
+  крона отношение показывало 5.67 при 26 °C, потому что `avg_over_time[1h]`
+  усреднял две точки.
 
 Первая точка отсчёта уже есть в замере 2026-12-15: 66 °C при 111–115 Вт — это
 0,57…0,59 по сырому отношению. **Это не R:** температура воздуха из него не

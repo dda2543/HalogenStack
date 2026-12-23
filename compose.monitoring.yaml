@@ -28,9 +28,10 @@ name: halogen-stack
 networks:
   # Единственная сеть файла со шлюзом, и участников в ней ровно два —
   # mon-blackbox и mon-collector. Первому нужен путь до АДРЕСА ХОСТА: пробы идут
-  # на 10.80.0.1:8731 и :443, а это wg0 хоста; в rootless внутренняя сеть
-  # маршрута до хоста не даёт, поэтому «просто сделать monitoring internal»
-  # ломает обе пробы. Второму нужен remote_write на monitoring.dda.srv.
+  # на `8731` (это `LAN_IP`, адрес туннеля WG) и на `443` (это `PUBLIC_BIND_IP`,
+  # с 2026-12-20 адрес VLAN 20 — имя цели закрепляет его в extra_hosts ниже);
+  # в rootless внутренняя сеть маршрута до хоста не даёт, поэтому «просто сделать
+  # monitoring internal» ломает обе пробы. Второму нужен remote_write на monitoring.dda.srv.
   # mon-node-exporter отсюда убран в `internal` (см. его сервис): наружу ему не
   # нужно ничего. Разбор риска и вариант ограничения nft'ом —
   # docs/admin-monitoring.md §2; участники проверяются scripts/check.sh (§B).
@@ -81,6 +82,27 @@ services:
     # Портов на хосте нет; скрейк — mon-collector.
     # Модули в конфиге — только tcp_connect и http: ICMP потребовал бы CAP_NET_RAW,
     # а `cap_drop: [ALL]` здесь — осознанно.
+    #
+    # Публичная проба ходит по ИМЕНИ (цель `https://<PUBLIC_DOMAIN>/` в
+    # monitoring/prometheus.yml.in), и адрес этому имени даём здесь мы, а не DNS:
+    # Caddy подбирает сертификат по SNI, SNI пробер берёт из имени цели, а на
+    # адресе-литерале Go SNI не шлёт вовсе — рукопожатие рвалось до HTTP
+    # (`tlsv1 alert internal error`, `probe_duration_seconds = 0.00055`). Замер
+    # 2026-12-20, разбор — monitoring/prometheus.yml.in, job blackbox-public.
+    #
+    # Имя закреплено за адресом, на который публикуется 443, поэтому проба идёт на
+    # тот же локальный слушатель, что и раньше: публичного DNS у контейнера нет, а
+    # путь «через WAN роутера обратно на себя» (hairpin NAT) нами не управляется и
+    # не проверялся. Пустой PUBLIC_BIND_IP не проходит: `${VAR:?}` падает
+    # трейсбеком podman-compose ещё до подъёма (тот же приём, что `${LAN_IP:?…}` в
+    # compose.yaml), молча «имя:» в /etc/hosts не бывает.
+    #
+    # Смена PUBLIC_BIND_IP требует пересоздания контейнера (`make up` делает это
+    # сам, `podman restart` — нет): признак залипшего адреса — красная
+    # blackbox-public при исправном waf, смотреть `make mon-check`
+    # («extra_hosts mon-blackbox»).
+    extra_hosts:
+      - "${PUBLIC_DOMAIN:-ai.dda2543.ru}:${PUBLIC_BIND_IP:?PUBLIC_BIND_IP не задан — публичная проба не знает, на какой адрес резолвить имя}"
     read_only: true
     tmpfs:
       - /tmp:size=32m,mode=1777

@@ -359,9 +359,15 @@ carrier») переведены на эти три метрики 2026-12-16; л
 ## 6. Группа 4 — проб (blackbox)
 
 Две пробы, два `job`: `blackbox-lan` (`instance="http://<LAN_IP>:8731/healthz"`,
-модуль `http_2xx_halogen`) и `blackbox-public`
-(`instance="https://<LAN_IP>:443/"`, модуль `https_2xx_public` с публичным
-`Host` и `insecure_skip_verify`) — `monitoring/blackbox.yml`.
+модуль `http_2xx_halogen`) и `blackbox-public` — модуль `https_2xx_public` с
+`insecure_skip_verify` (`monitoring/blackbox.yml`). У публичной пробы цель с
+2026-12-23 — публичное **имя**, а не адрес (`instance="https://ai.dda2543.ru/"`),
+и адрес при этом закреплён в `extra_hosts` у `mon-blackbox`: Caddy подбирает
+сертификат по SNI, SNI берётся из имени цели, а на адресе-литерале Go SNI не
+отправляет. Разбор — `docs/admin-monitoring.md` п. 7.8.2, где адрес задаётся —
+п. 6. Значение `instance`
+при смене цели меняется, серия начинается заново; снимок ниже снят с прежней
+цели-адресом.
 `probe_success = 1` **уже** означает «код из `valid_status_codes`» (у LAN-модуля
 пустой список = любой 2xx, у публичного — 200/302/307), отдельная проверка
 «код не 403» не нужна.
@@ -375,7 +381,7 @@ carrier») переведены на эти три метрики 2026-12-16; л
 | `probe_duration_seconds` | gauge | секунды | длительность пробы целиком | `probe_duration_seconds` | — |
 | `probe_http_duration_seconds` | gauge | секунды | длительность по фазам пробы (лейбл фазы — по живому скрейку) | `probe_http_duration_seconds` | — |
 | `probe_timeout_seconds` | gauge | секунды | таймаут модуля (15 с) | `probe_timeout_seconds` | — |
-| `probe_dns_lookup_time_seconds` | gauge | секунды | резолв имени цели | `probe_dns_lookup_time_seconds` | — |
+| `probe_dns_lookup_time_seconds` | gauge | секунды | резолв имени цели; у публичной пробы с 2026-12-23 имя закреплено в `extra_hosts`, то есть измеряется чтение `/etc/hosts`, а не настоящий DNS — панель резолва на этом лжёт | `probe_dns_lookup_time_seconds` | — |
 | `probe_http_redirects` | gauge | редиректов | `follow_redirects: false`, поэтому видно редирект на вход WebUI | `probe_http_redirects` | — |
 | `probe_http_ssl` | gauge | 0/1 | TLS применён | `probe_http_ssl` | — |
 | `probe_http_version` | gauge | версия | 1.1 от reverse-proxy, 2 от waf — **суммировать по имени нельзя** (§10.1) | `probe_http_version` | — |
@@ -488,11 +494,17 @@ unixtime) — `make mon-render` меняет конфиг, а reload виден 
 отрицательные значения, иначе алерт горит всегда. Рядом вторая половина той же
 ловушки: с `insecure_skip_verify` Go не проверяет ни цепь, ни срок, поэтому
 проба **не падает на истёкший сертификат** — `probe_ssl_earliest_cert_expiry`
-единственный сигнал. На момент снимка там self-signed предполёта со сроком
-2026-12-17 (`CertExpiringSoon` с порогом 7 суток горит с первого дня, и это
-правильно); предсказание «срок уйдёт в прошлое, а `probe_success` останется
-единицей» проверяется этой датой (`docs/admin-monitoring.md` п. 7.8.2,
-`monitoring/blackbox.yml`).
+единственный сигнал. На момент снимка там был self-signed предполёта со сроком
+2026-12-17; с 2026-12-20 на бою Let's Encrypt (`notAfter=2027-03-20`), предсказание
+про «срок уйдёт в прошлое» снято переездом на боевой сертификат.
+
+**10.2.1. отсутствие `probe_ssl_*` ≠ «сертификат в порядке».** У алерта
+`CertExpiringSoon` нет данных, и он молчит — это «нет метрики», а не «срок
+дальше недели». Так было 2026-12-20…23: публичная проба падала ещё до рукопожатия
+(цель была адресом, SNI не уходил), `probe_success = 0` при
+`probe_duration_seconds = 0.00055` из 15 с модуля, а TLS-метрик не было вовсе.
+Причина не сеть и не порт: за входом Caddy подбирает сертификат по SNI. Починка —
+цель-имя (`docs/admin-monitoring.md` п. 6).
 
 **10.3. `up = 1` у blackbox-джобов ≠ проба успешна.** `up` означает, что
 коллектор достал до `mon-blackbox:9115`. Живость цели — только `probe_success`.

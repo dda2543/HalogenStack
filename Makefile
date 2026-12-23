@@ -640,25 +640,30 @@ MON_RENDERED := monitoring/prometheus.rendered.yml
 #     произвольного кода, `$` в пароле → PID вместо символа. Внутри `${VAR:-…}`
 #     значение остаётся данными; приоритет окружения над .env сохранён.
 #
-# PUBLIC_BIND_IP (добавлено 2026-12-20) нужен публичной пробе blackbox: waf
-# публикует 443 на нём, а не на LAN_IP. Пустое значение — штатный предполёт без
-# WAN, где адрес передают аргументом make и он совпадает с LAN_IP, поэтому
-# фолбэк именно на LAN_IP, а не ошибка. После переезда значение живёт в .env
-# (адрес VLAN 20), и фолбэк не срабатывает.
+# PUBLIC_DOMAIN (добавлено 2026-12-23) — цель публичной blackbox-пробы: проба
+# обязана идти по имени, потому что Caddy подбирает сертификат по SNI, а SNI
+# берётся из имени цели (разбор — monitoring/prometheus.yml.in, job
+# blackbox-public). Фолбэк — дефолт PUBLIC_DOMAIN выше по файлу: приоритет
+# «окружение → .env → дефолт make», тот же, что у LAN_IP.
+#
+# PUBLIC_BIND_IP из рендера УБРАН 2026-12-23: адрес публичной пробы больше не
+# входит в конфиг коллектора, он закрепляет имя в `extra_hosts` у mon-blackbox
+# (compose.monitoring.yaml, берёт значение из .env напрямую). Пустое значение там
+# не проходит через ${PUBLIC_BIND_IP:?…} — молча «имя:» в /etc/hosts не бывает.
 mon-render: ## собрать monitoring/prometheus.rendered.yml из шаблона и .env
 	@$(GUARD_LAN_IP)
 	@$(GUARD_MON_PUSH)
 	@envval() { grep -E "^[[:space:]]*(export[[:space:]]+)?$$1[[:space:]]*=" .env 2>/dev/null | tail -n 1 | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$$//; s/^"(.*)"$$/\1/'; }; \
 	esc() { printf '%s' "$$1" | sed -e 's/[\\&|]/\\&/g'; }; \
 	lan=$${LAN_IP:-$$(envval LAN_IP)}; \
-	pub=$${PUBLIC_BIND_IP:-$$(envval PUBLIC_BIND_IP)}; \
-	[ -n "$$pub" ] || pub=$$lan; \
+	dom=$${PUBLIC_DOMAIN:-$$(envval PUBLIC_DOMAIN)}; \
+	[ -n "$$dom" ] || dom="$(PUBLIC_DOMAIN)"; \
 	push=$${MON_PUSH_URL:-$$(envval MON_PUSH_URL)}; \
 	user=$${MON_PUSH_USER:-$$(envval MON_PUSH_USER)}; \
 	pass=$${MON_PUSH_PASS:-$$(envval MON_PUSH_PASS)}; \
 	tmp=$(MON_RENDERED).tmp; \
 	sed -e "s|[$$]LAN_IP|$$(esc "$$lan")|g" \
-	    -e "s|[$$]PUBLIC_BIND_IP|$$(esc "$$pub")|g" \
+	    -e "s|[$$]PUBLIC_DOMAIN|$$(esc "$$dom")|g" \
 	    -e "s|[$$]MON_PUSH_URL|$$(esc "$$push")|g" \
 	    -e "s|[$$]MON_PUSH_USER|$$(esc "$$user")|g" \
 	    -e "s|[$$]MON_PUSH_PASS|$$(esc "$$pass")|g" \
@@ -666,7 +671,7 @@ mon-render: ## собрать monitoring/prometheus.rendered.yml из шабло
 	left=$$(grep -v '^[[:space:]]*#' $$tmp | grep -c '[$$][A-Z_]' || true); \
 	if [ "$$left" != 0 ]; then echo "в шаблоне остались нераскрытые плейсхолдеры ($$left строк) — mon-render их не знает, конфиг был бы битым"; rm -f $$tmp; exit 1; fi; \
 	mv $$tmp $(MON_RENDERED); \
-	echo "готово: $(MON_RENDERED) — значения из .env, в git не ездит (публичная проба на $$pub)"
+	echo "готово: $(MON_RENDERED) — значения из .env, в git не ездит (публичная проба на https://$$dom/, адрес цели задаёт extra_hosts у mon-blackbox)"
 
 # Имена сервисов в `up` обязательны. Без них podman-compose прогоняет up по всему
 # проекту (у MON_COMPOSE два файла, то есть вся фаза 1): проверено 2026-12-13 на
@@ -716,6 +721,17 @@ mon-check: ## готов ли коллектор, что видят скрейк
 	# Рядом цели: они отвечают на «а адрес подставился?» без чтения TSDB.
 	@$(PODMAN) exec halogen-mon-collector wget -qO- http://localhost:9090/api/v1/status/config | grep -o 'url: [^\\]*' || echo "remote_write.url из эффективного конфига не прочитать"
 	@printf 'цели (что видит процесс):\n'; $(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/targets' | grep -o '"instance":"[^"]*"' | sed 's/^"instance":"//; s/"$$//' | sort -u
+	# Куда цель публичной пробы резолвится на самом деле. С 2026-12-23 цель — имя,
+	# а адрес закреплён в extra_hosts контейнера, поэтому залипший прежний адрес
+	# выглядит как «проба красная при исправном waf» и лечится пересозданием
+	# mon-blackbox, а не правкой рендера.
+	@printf 'extra_hosts mon-blackbox: '; $(PODMAN) inspect --format '{{.HostConfig.ExtraHosts}}' halogen-mon-blackbox 2>/dev/null || echo "не прочитать"
+	# Причина отказа пробы печатается в логе пробера, в метрике её нет. Строка
+	# `x509: certificate signed by unknown authority` означает «в образе нет
+	# CA-корней» (тогда insecure_skip_verify из blackbox.yml убирать нельзя), а не
+	# «сертификат плохой»; `no such host` — extra_hosts не применился.
+	@log=$$($(PODMAN) logs --since 15m halogen-mon-blackbox 2>&1 | grep -iE 'x509|handshake|no such host|refused|timeout|context deadline' | tail -n 10 || true); \
+	if [ -n "$$log" ]; then printf 'отказы проб за 15 минут:\n%s\n' "$$log"; else echo "за 15 минут отказов проб в логе mon-blackbox нет"; fi
 	@printf 'up:\n'; $(PODMAN) exec halogen-mon-collector wget -qO- 'http://localhost:9090/api/v1/query?query=up' | $(MON_PRETTY)
 	# up у blackbox-джобов означает «blackbox ответил», а НЕ «проба успешна»:
 	# провалившаяся проба — это HTTP 200 с probe_success=0. Без этой строки
